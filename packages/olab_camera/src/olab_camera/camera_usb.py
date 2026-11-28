@@ -217,6 +217,8 @@ class CameraUSB(Camera):
 				ret, frame = self.cap.read()
 				if not ret:
 					continue
+				hostReceiptTime     = time.monotonic()
+				hostReceiptWallTime = time.time()
 
 				frame = self.zoomFunction(frame)
 
@@ -225,9 +227,8 @@ class CameraUSB(Camera):
 					if frame is None:
 						continue   # user chose to drop this frame
 
-				self.frameDeque.append(frame)
+				self._appendFrameWithMeta(frame, host_receipt_time=hostReceiptTime, host_receipt_wall_time=hostReceiptWallTime)
 				self._lastFrameTime = time.time()
-				self.announceCondition()
 				self.calcFramerate(self.fps['capture'], 'capture')
 
 			except Exception as e:
@@ -302,6 +303,7 @@ class CameraUSB(Camera):
 			self.updateResolution(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT), self.cap.get(cv2.CAP_PROP_FRAME_WIDTH))
 			self.updateFramerate(self.cap.get(cv2.CAP_PROP_FPS))
 
+			self._resetFrameSequence()
 			self.camOn = True
 			self._startCaptureThread()
 

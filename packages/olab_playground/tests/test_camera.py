@@ -539,3 +539,20 @@ def test_backend_renderer_dispatches_to_guided_bosonthermal_card():
     assert "if (name === 'CameraBosonThermal') return bosonThermalInit(requireSource);" in source
     assert "name === 'CameraBosonThermal' ? bosonThermalStart()" in source
     assert 'id="bt-source"' in source
+
+
+def test_aruco_frame_meta_is_kept_out_of_browser_status(tmp_path: Path):
+    # olab_camera 0.2.0 adds a per-frame `frame_meta` to ArUco results; it must
+    # not make the status (and so the browser's re-render signature) change
+    # on every poll when nothing else has.
+    session = _session(tmp_path)
+    result = {"ids": None, "corners": [], "centers": [], "rotations": [],
+              "frame_meta": {"sequence": 1, "host_receipt_time": 1.0, "host_receipt_wall_time": 2.0,
+                             "sensor_time": None, "time_source": "host"}}
+    feature = type("Feature", (), {"deque": [result], "isThreadActive": True})()
+    session._features["addAruco:DICT_4X4_50"] = feature
+    first = session.status()["features"]
+    result["frame_meta"] = {**result["frame_meta"], "sequence": 2, "host_receipt_time": 1.5}
+    assert session.status()["features"] == first
+    assert first["addAruco:DICT_4X4_50"]["latest"] == {"ids": None, "corners": [], "centers": [], "rotations": []}
+    assert "frame_meta" in result  # the camera's own result is not mutated

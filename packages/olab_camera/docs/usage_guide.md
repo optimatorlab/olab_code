@@ -135,6 +135,25 @@ camera.frameProcessor = my_pipeline
 
 > **Note:** For `CameraUSB`, `frameProcessor` receives the frame *after* digital zoom is applied. Set `camera.frameProcessor = None` to restore pass-through behavior.
 
+#### Frame metadata and `CameraPi2` sensor mode
+
+`frame, meta = camera.getFrameAndMeta()` returns a frame and its metadata
+together (never use `getFrame()` plus a separate lookup). `meta` has
+`sequence` (+1 per frame, restarts at 1 on `start()`), `host_receipt_time`
+(`time.monotonic()` when the frame reached the host), `host_receipt_wall_time`
+(`time.time()`), `sensor_time` (exposure start on the `time.monotonic()`
+clock, seconds) and `time_source` (`'sensor'` or `'host'`). Only `CameraPi2`
+has a sensor time; elsewhere `sensor_time` is `None`. ArUco results carry the
+same dict as `camera.aruco[idName].deque[0]['frame_meta']`.
+
+`CameraPi2(..., sensorMode={'size': (1640, 1232), 'bit_depth': 10})` asks
+libcamera for that sensor mode instead of letting it choose from the output
+size. The mode is kept across `start()` and `changeResolutionFramerate()`
+calls (other output sizes are scaled from it) until you pass a new one, or
+`sensorMode=False` to let libcamera choose again. `camera.getSensorInfo()`
+returns `{'model': 'imx219', 'mode': {'size': [w, h], 'bit_depth': n}}`
+for the running configuration (`None` on other camera classes).
+
 ---
 
 ### 5.  RealSense cameras (color + depth + IMU)
@@ -591,7 +610,7 @@ Notes:
   pair -- `getFrame()` and inspecting metadata separately are *not*
   guaranteed to correspond to the same frame, since the capture thread can
   replace the single-slot frame buffer between the two calls. The metadata
-  is **host receipt time**, never a sensor-exposure timestamp.
+  is **host receipt time** (`sensor_time` is `None`).
 
 #### Custom scripts and the helper/channel contract
 
@@ -744,6 +763,22 @@ camera.intrinsics = camera._getIntrinsics()
 camera.intrinsics
 ```
 - **NOTE**: You might want to calibrate the camera for other resolutions, like `320x240`, too.
+
+`camera.addCalibrate(pattern_size=(6, 8), square_size=0.0254, numImages=25,
+secBetweenImages=3, timeoutSec=20, postFunction=cb)` collects checkerboard
+images and calibrates once it has `numImages`. `timeoutSec` ends a run after
+that many seconds with no new board image (there is no whole-run limit).
+The result is not applied; call `setIntrinsics()` to use it.
+
+`cb` gets `success`, `res`, `mtx`, `dist`, `total_error`, `mean_error` (as in
+0.1.x) and, if it takes `**kwargs` or names them: `rms` (OpenCV's RMS
+reprojection error, px), `images_used` / `images_collected`, `coverage`,
+`sensor_model`, `sensor_mode` (`CameraPi2` only) and `reason`: `'completed'`,
+`'timeout'`, `'stopped'` (calibration stopped, camera on), `'camera_off'` or
+`'error'`. Views with RMS error over both 2x the median and 1 px are dropped
+and the camera recalibrated once (if 3+ views remain). `coverage` is
+`{'cells': fraction of a 3x3 image grid with detected corners,
+'tilted_views': views with the board tilted over 20 degrees}`.
 
 ---
 

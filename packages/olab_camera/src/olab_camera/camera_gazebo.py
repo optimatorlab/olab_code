@@ -160,8 +160,7 @@ class CameraGazebo(Camera):
 
 			frame = self.zoomFunction(frame)
 
-			self.frameDeque.append(frame)
-			self.announceCondition()
+			self._appendFrameWithMeta(frame)
 			self.calcFramerate(self.fps['capture'], 'capture')
 
 		except ValueError as e:
@@ -220,6 +219,7 @@ class CameraGazebo(Camera):
 				self._gz_node.unsubscribe(previous_topic)
 				self._is_subscribed = False
 
+			self._resetFrameSequence()
 			self.camOn = True
 			self._gz_node.subscribe(self._gz_image_class, self.topic, self.callback_Image)
 			self._is_subscribed = True

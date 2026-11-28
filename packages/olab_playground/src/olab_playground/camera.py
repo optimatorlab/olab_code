@@ -312,6 +312,9 @@ def _browser_feature_output(value: Any) -> Any:
     if not isinstance(value, dict):
         return _jsonable(value)
     output = dict(value)
+    # Per-frame ArUco meta changes every poll and would force a re-render; the
+    # enabled backends only report host time, so nothing useful is lost.
+    output.pop("frame_meta", None)
     mask_items = next((output[key] for key in ("masks_data", "masks", "masks_xy")
                        if key in output and output[key] is not None and len(output[key])), None)
     if mask_items is not None:

@@ -11,6 +11,10 @@ import olab_utils				# A bunch of (somewhat) helpful functions and variables
 from .camera import Camera, STREAM_MAX_WAIT_TIME_SEC
 
 
+# CameraPi2 warns once if SensorTimestamp is this far before (or after) host receipt.
+_SENSOR_CLOCK_WARN_SEC = 1.0
+
+
 class CameraPi(Camera):
 	"""Raspberry Pi camera implementation using the picamera package.
 
@@ -274,6 +278,7 @@ class CameraPi(Camera):
 			self.updateFramerate(frate)
 
 			# camera.start_recording(output, format='bgr', splitter_port=2, resize=(320,240))
+			self._resetFrameSequence()
 			self.cap.start_recording(self, format='bgr')
 
 			self.camOn = True
@@ -328,7 +333,7 @@ class CameraPi(Camera):
 		"""
 		try:
 			# self.myNumpyArray = np.frombuffer(buf, dtype=np.uint8).reshape(self.res_rows, self.res_cols, 3)
-			self.frameDeque.append(np.frombuffer(buf, dtype=np.uint8).reshape(self.res_rows, self.res_cols, 3))
+			self._appendFrameWithMeta(np.frombuffer(buf, dtype=np.uint8).reshape(self.res_rows, self.res_cols, 3))
 
 			'''
 			# Only call this if we actually have optical flow capabilities/hardware
@@ -342,8 +347,6 @@ class CameraPi(Camera):
 
 			#self.pub()
 			'''
-
-			self.announceCondition()
 
 			self.calcFramerate(self.fps['capture'], 'capture')
 
@@ -432,6 +435,8 @@ class CameraPi2(Camera):
 		- Only works on Raspberry Pi hardware with camera modules enabled in raspi-config
 		- Headless operation: no preview window is started
 		- Frames are captured as BGR888 for OpenCV compatibility
+		- getFrameAndMeta() has a sensor time; `sensorMode` pins the sensor mode
+		  (see docs/usage_guide.md).
 
 	Attributes:
 		cap (Picamera2): The Picamera2 instance controlling the hardware.
@@ -441,10 +446,13 @@ class CameraPi2(Camera):
 		frameProcessor (callable or None): Optional per-frame hook. Called as
 			frameProcessor(frame) on each captured frame. Return a frame to stream it,
 			or return None to drop the frame (not streamed, not published to ROS).
+		sensorMode (dict or None): Sensor mode applied by the current configuration
+			(None: chosen by libcamera).
 	"""
 	def __init__(self, paramDict={'res_rows':480, 'res_cols':640, 'fps_target':30, 'outputPort': 8000},
 				camID=0, device='/dev/video0', apiPref=cv2.CAP_V4L2, logger=None, sslPath=None, pubCamStatusFunction=None,
-				imgTopic=None, compImgTopic=None, initROSnode=False, showFPS=True, ipAllowlist=[], ipBlocklist=[]):
+				imgTopic=None, compImgTopic=None, initROSnode=False, showFPS=True, ipAllowlist=[], ipBlocklist=[],
+				sensorMode=None):
 		"""Initialize Raspberry Pi camera interface using picamera2.
 
 		Args:
@@ -463,6 +471,8 @@ class CameraPi2(Camera):
 			showFPS (bool, optional): Whether to display FPS information. Defaults to True.
 			ipAllowlist (list, optional): List of allowed IP addresses for streaming.
 			ipBlocklist (list, optional): List of blocked IP addresses for streaming.
+			sensorMode (dict, optional): `{'size': (w, h), 'bit_depth': n}` to request
+				at start(); None lets libcamera choose. See docs/usage_guide.md.
 
 		Notes:
 			- The device and apiPref parameters are accepted for API consistency but not used.
@@ -483,6 +493,55 @@ class CameraPi2(Camera):
 		self._capture_thread = None
 		self._capture_running = False
 		self.frameProcessor = None   # optional callable(frame) -> frame | None
+		self._sensorClockWarned = False
+		if sensorMode and not (isinstance(sensorMode, dict) and {'size', 'bit_depth'} <= set(sensorMode)):
+			raise ValueError(f"sensorMode must look like {{'size': (w, h), 'bit_depth': n}}, not {sensorMode!r}")
+		self._sensorModeRequest = sensorMode or None	# carried over between configurations
+		self.sensorMode = None							# set once a configuration applies it
+
+	def _configure(self, width, height, sensorMode=None):
+		"""Configure picamera2 for a BGR main stream. sensorMode: None keeps the
+		current request, False clears it (libcamera chooses), a dict replaces it."""
+		mode = self._sensorModeRequest if (sensorMode is None) else (sensorMode or None)
+		kwargs = {'main': {"format": "RGB888", "size": (width, height)}}
+		if mode is not None:
+			kwargs['sensor'] = {'output_size': tuple(mode['size']), 'bit_depth': mode['bit_depth']}
+		self.cap.configure(self.cap.create_video_configuration(**kwargs))
+		self.sensorMode = self._sensorModeRequest = mode	# only once configure() succeeded
+
+	def getSensorInfo(self):
+		"""`{'model': str, 'mode': {'size': [w, h], 'bit_depth': n}}` for the running
+		configuration (mode None if picamera2 doesn't report it); None before start()."""
+		if self.cap is None:
+			return None
+		try:
+			model = self.cap.camera_properties.get('Model')
+			sensor = self.cap.camera_configuration().get('sensor') or {}
+			(size, depth) = (sensor.get('output_size'), sensor.get('bit_depth'))
+			mode = {'size': [int(size[0]), int(size[1])], 'bit_depth': int(depth)} if (size and depth) else None
+			return {'model': None if model is None else str(model), 'mode': mode}
+		except Exception as e:
+			self.logger.log(f'CameraPi2 getSensorInfo failed: {e}', severity=olab_utils.SEVERITY_WARNING)
+			return None
+
+	def _sensorTimeFromMetadata(self, metadata, hostReceiptTime):
+		"""SensorTimestamp (exposure start, ns) as time.monotonic() seconds, or None.
+
+		ASSUMPTION, to verify on hardware: SensorTimestamp is on CLOCK_MONOTONIC.
+		libcamera documents CLOCK_BOOTTIME, which differs only by time suspended.
+		"""
+		ts = metadata.get('SensorTimestamp') if metadata else None
+		if ts is None:
+			return None
+		sensorTime = ts / 1e9
+		if not self._sensorClockWarned:
+			gap = hostReceiptTime - sensorTime
+			if (gap < 0) or (gap > _SENSOR_CLOCK_WARN_SEC):
+				self._sensorClockWarned = True
+				self.logger.log(f'CameraPi2 {self.camID}: SensorTimestamp is {gap:.3f} s before host receipt '
+					'(expected a few tens of ms) -- sensor_time may not be on the time.monotonic() clock.',
+					severity=olab_utils.SEVERITY_WARNING)
+		return sensorTime
 
 	def _startCaptureThread(self):
 		"""Start the background frame capture thread."""
@@ -504,8 +563,9 @@ class CameraPi2(Camera):
 	def _captureLoop(self):
 		"""Background thread: pull frames from picamera2 and populate frameDeque.
 
-		Calls capture_array("main") in a loop. The call blocks until picamera2
-		delivers the next frame, providing natural pacing without busy-polling.
+		Calls capture_request() in a loop (it blocks until the next frame). Image
+		and metadata come from the same request, which is released straight away,
+		even on error -- the same request/copy/release capture_array() does.
 		Despite the "RGB888" format label, picamera2 delivers BGR bytes on tested
 		hardware (OV5647/vc4 pipeline), so no conversion is applied.
 
@@ -514,15 +574,23 @@ class CameraPi2(Camera):
 		"""
 		while self._capture_running:
 			try:
-				frame = self.cap.capture_array("main")  # picamera2 delivers BGR despite RGB888 format label
+				request = self.cap.capture_request()
+				hostReceiptTime     = time.monotonic()
+				hostReceiptWallTime = time.time()
+				try:
+					frame    = request.make_array("main")  # picamera2 delivers BGR despite RGB888 format label
+					metadata = request.get_metadata()
+				finally:
+					request.release()
+				sensorTime = self._sensorTimeFromMetadata(metadata, hostReceiptTime)
 
 				if self.frameProcessor is not None:
 					frame = self.frameProcessor(frame)
 					if frame is None:
 						continue   # user chose to drop this frame
 
-				self.frameDeque.append(frame)
-				self.announceCondition()
+				self._appendFrameWithMeta(frame, sensor_time=sensorTime,
+					host_receipt_time=hostReceiptTime, host_receipt_wall_time=hostReceiptWallTime)
 				self.calcFramerate(self.fps['capture'], 'capture')
 			except Exception as e:
 				self.logger.log(f'Error in CameraPi2 capture loop: {e}', severity=olab_utils.SEVERITY_ERROR)
@@ -543,19 +611,16 @@ class CameraPi2(Camera):
 		except Exception as e:
 			return (False, f'Could not change picam2 framerate: {e}')
 
-	def _changeResolution(self, req_height, req_width):
+	def _changeResolution(self, req_height, req_width, sensorMode=None):
 		try:
-			current_size = self.cap.camera_configuration()["main"]["size"]  # (width, height)
-			if current_size == (req_width, req_height):
+			current_size = tuple(self.cap.camera_configuration()["main"]["size"])  # (width, height)
+			if (current_size == (req_width, req_height)) and ((sensorMode is None) or ((sensorMode or None) == self.sensorMode)):
 				return (False, f'picam2 resolution is already {req_width}x{req_height}.')
 
 			self._stopCaptureThread()
 			self.cap.stop()
 
-			config = self.cap.create_video_configuration(
-				main={"format": "RGB888", "size": (req_width, req_height)}
-			)
-			self.cap.configure(config)
+			self._configure(req_width, req_height, sensorMode)
 			self.cap.start()
 
 			frame_duration_us = int(1e6 / self.fps_target)
@@ -597,15 +662,23 @@ class CameraPi2(Camera):
 		except Exception as e:
 			self.logger.log(f'Could not change picam2 zoomLevel to {zoomLevel}x: {e}', severity=olab_utils.SEVERITY_ERROR)
 
-	def changeResolutionFramerate(self, res_rows=None, res_cols=None, framerate=None):
-		"""Change resolution and/or framerate."""
+	def changeResolutionFramerate(self, res_rows=None, res_cols=None, framerate=None, sensorMode=None):
+		"""Change resolution and/or framerate.
+
+		Args:
+			res_rows (int, optional): New height in pixels. Defaults to the current one.
+			res_cols (int, optional): New width in pixels. Defaults to the current one.
+			framerate (int, optional): New framerate. Defaults to the current one.
+			sensorMode (dict or False, optional): a new sensor mode; False clears it.
+				None keeps the current one. See docs/usage_guide.md.
+		"""
 		try:
 			res_rows  = self.defaultFromNone(res_rows,  self.res_rows,   int)
 			res_cols  = self.defaultFromNone(res_cols,  self.res_cols,   int)
 			framerate = self.defaultFromNone(framerate, self.fps_target, int)
 
 			(successFr,  msgFr)  = self._changeFramerate(framerate)
-			(successRes, msgRes) = self._changeResolution(res_rows, res_cols)
+			(successRes, msgRes) = self._changeResolution(res_rows, res_cols, sensorMode)
 
 			if ((not successFr) or (not successRes)):
 				raise Exception(f'{msgFr} {msgRes}')
@@ -627,7 +700,7 @@ class CameraPi2(Camera):
 		except Exception as e:
 			self.logger.log(f'Error in camera shutdown: {e}', severity=olab_utils.SEVERITY_ERROR)
 
-	def start(self, assetID=None, res_rows=None, res_cols=None, framerate=None, startStream=False, port=None, protocol='mjpeg', imgTopic=None, compImgTopic=None):
+	def start(self, assetID=None, res_rows=None, res_cols=None, framerate=None, startStream=False, port=None, protocol='mjpeg', imgTopic=None, compImgTopic=None, sensorMode=None):
 		"""Initialize and start Raspberry Pi camera using picamera2.
 
 		Creates a Picamera2 instance, configures it for continuous video capture
@@ -644,6 +717,7 @@ class CameraPi2(Camera):
 			protocol (str, optional): Streaming protocol — 'mjpeg' (default), 'websocket', or 'webrtc'.
 			imgTopic (str, optional): ROS topic name for publishing raw images.
 			compImgTopic (str, optional): ROS topic name for publishing compressed images.
+			sensorMode (dict or False, optional): as for changeResolutionFramerate().
 		"""
 		try:
 			res_rows  = self.defaultFromNone(res_rows,  self.res_rows,   int)
@@ -653,10 +727,7 @@ class CameraPi2(Camera):
 
 			self.cap = self.Picamera2(self.camID)
 
-			config = self.cap.create_video_configuration(
-				main={"format": "RGB888", "size": (res_cols, res_rows)}
-			)
-			self.cap.configure(config)
+			self._configure(res_cols, res_rows, sensorMode)
 			self.cap.start()
 
 			frame_duration_us = int(1e6 / framerate)
@@ -667,6 +738,7 @@ class CameraPi2(Camera):
 			self.updateResolution(actual_size[1], actual_size[0])
 			self.updateFramerate(framerate)  # picamera2 doesn't expose set framerate directly
 
+			self._resetFrameSequence()
 			self.camOn = True
 			self._startCaptureThread()
 

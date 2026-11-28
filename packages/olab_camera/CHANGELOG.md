@@ -3,6 +3,32 @@
 All notable changes to `olab-camera` are documented here. Format loosely
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+Planned as 0.2.0 (version not bumped yet). Details in `docs/usage_guide.md`.
+
+### Added
+
+- `getFrameAndMeta()` on every camera class (moved from `CameraOpenMV`, keys
+  unchanged) with new `sensor_time`/`time_source` keys; `getFrameCopyAndMeta()`.
+- `CameraPi2` reads frames with `capture_request()`: image and libcamera
+  `SensorTimestamp` from the same request, released immediately.
+- ArUco results carry `frame_meta`.
+- `CameraPi2` `sensorMode` (constructor, `start()`, `changeResolutionFramerate()`)
+  and `getSensorInfo()` (`None` on other classes).
+- Calibration callback kwargs `rms`, `images_used`, `images_collected`,
+  `coverage`, `sensor_model`, `sensor_mode`, `reason`, passed only to callbacks
+  that accept them. Outlier views are dropped and the camera recalibrated once.
+
+### Fixed
+
+- Stopping only the calibration was reported as `'timeout'`; now `'stopped'`
+  (plus new `'camera_off'`/`'error'`). Callback exceptions are logged.
+- `colorOption='gray'` used `COLOR_RGB2GRAY` on BGR frames; now `COLOR_BGR2GRAY`
+  (affects ArUco, calibration, and `takePhotoLocal`/`recordVideoLocal` gray output).
+- `addAruco()`/`addCalibrate()` docstrings (no undistortion; timeout counts from
+  the last accepted image).
+
 ## [0.1.1] - 2026-10-27
 
 ### Fixed

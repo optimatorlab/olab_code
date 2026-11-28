@@ -354,18 +354,16 @@ class CameraRealSense(Camera):
 					color_frame = frameset.get_color_frame()
 					if color_frame:
 						frame = self.zoomFunction(np.asanyarray(color_frame.get_data()))
-						self.frameDeque.append(frame)
+						self._appendFrameWithMeta(frame)
 						self._lastFrameTime = time.time()
-						self.announceCondition()
 						self.calcFramerate(self.fps['capture'], 'capture')
 				else:  # streamSource == 'depth'
 					if depth_frame:
 						colorized = self.colorizer.colorize(depth_frame)
 						frame = cv2.cvtColor(np.asanyarray(colorized.get_data()), cv2.COLOR_RGB2BGR)
 						frame = self.zoomFunction(frame)
-						self.frameDeque.append(frame)
+						self._appendFrameWithMeta(frame)
 						self._lastFrameTime = time.time()
-						self.announceCondition()
 						self.calcFramerate(self.fps['capture'], 'capture')
 
 				if self.enableIMU:
@@ -518,6 +516,7 @@ class CameraRealSense(Camera):
 			self.updateResolution(self.res_rows, self.res_cols)
 			self.updateFramerate(self.framerate)
 
+			self._resetFrameSequence()
 			self.camOn = True
 			self._startCaptureThread()
 

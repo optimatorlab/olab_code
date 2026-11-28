@@ -130,8 +130,7 @@ class CameraWebSocket(Camera):
 								severity=olab_utils.SEVERITY_WARNING)
 				return
 			frame = self.zoomFunction(frame)
-			self.frameDeque.append(frame)
-			self.announceCondition()
+			self._appendFrameWithMeta(frame)
 			self.calcFramerate(self.fps['capture'], 'capture')
 		except Exception as e:
 			self.logger.log(f'CameraWebSocket.pushFrame error: {e}',
@@ -159,6 +158,7 @@ class CameraWebSocket(Camera):
 				certfile = f'{self.sslPath}/ca.crt')
 
 			self.wsPort = port
+			self._resetFrameSequence()
 			self.camOn  = True
 			self.logger.log(f'CameraWebSocket: WSS receive server listening on port {port}',
 							severity=olab_utils.SEVERITY_INFO)
