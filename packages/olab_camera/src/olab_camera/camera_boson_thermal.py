@@ -176,7 +176,11 @@ class CameraBosonThermal(CameraUSB):
           -- this board has exactly one supported/tested video target:
           **640x512 YU12 @ 30fps**, the board's own AGC-processed 8-bit
           display output. It is **not radiometric** -- no per-pixel
-          temperature data is available over this interface.
+          temperature data is available over this interface. The tested
+          board's Boson+ core is part number 22320AS50-6PAAX: per FLIR's
+          part-number decoder, its second-to-last character ("A", not "R")
+          marks a core without factory radiometric calibration (issue #59,
+          which also records that flirpy has no Boson TLinear support).
         - The board also exposes a 320x256 Y16 native/raw mode (pre-AGC)
           and 640x514/320x258 "+2 row" telemetry variants of the above.
           Neither is implemented here: Y16 needs explicit 16-bit frame
