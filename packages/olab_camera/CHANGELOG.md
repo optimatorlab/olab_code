@@ -3,9 +3,9 @@
 All notable changes to `olab-camera` are documented here. Format loosely
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-20
 
-Planned as 0.2.0 (version not bumped yet). Details in `docs/usage_guide.md`.
+Details in `docs/usage_guide.md`.
 
 ### Added
 
