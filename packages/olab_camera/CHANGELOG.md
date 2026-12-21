@@ -19,11 +19,20 @@ Planned as 0.2.0 (version not bumped yet). Details in `docs/usage_guide.md`.
 - Calibration callback kwargs `rms`, `images_used`, `images_collected`,
   `coverage`, `sensor_model`, `sensor_mode`, `reason`, passed only to callbacks
   that accept them. Outlier views are dropped and the camera recalibrated once.
+- `addCalibrate(progressFunction=...)`: called at start and after each capture
+  attempt with `count`, `num_images`, `board_found`, `seconds_until_timeout`,
+  `state` (only the kwargs the callback accepts).
+- `Camera.stopCalibrate(idName='default')`; returns `True` if a run was stopped,
+  `False` if none was running.
+- `addCalibrate()` returns `True` when the run starts, `False` when refused
+  (one already running) or it fails to start (previously always `None`).
 
 ### Fixed
 
 - Stopping only the calibration was reported as `'timeout'`; now `'stopped'`
   (plus new `'camera_off'`/`'error'`). Callback exceptions are logged.
+- Stopping a calibration waited out the rest of `secBetweenImages` (default
+  3 s); the wait between images now ends as soon as the run is stopped.
 - `colorOption='gray'` used `COLOR_RGB2GRAY` on BGR frames; now `COLOR_BGR2GRAY`
   (affects ArUco, calibration, and `takePhotoLocal`/`recordVideoLocal` gray output).
 - `addAruco()`/`addCalibrate()` docstrings (no undistortion; timeout counts from

@@ -360,6 +360,7 @@ class _Calibrate():
 		pattern_size (tuple): Checkerboard dimensions as (cols, rows) of internal corners.
 		square_size (float): Physical size of checkerboard squares in world units.
 		postFunction (callable): Callback function invoked after calibration completes.
+		progressFunction (callable): Optional callback invoked at start and after each capture attempt.
 		deque (collections.deque): Thread-safe storage for latest detection results.
 		isThreadActive (bool): Flag indicating if calibration thread is running.
 
@@ -367,7 +368,7 @@ class _Calibrate():
 		start(): Initiates calibration thread and begins collecting checkerboard images.
 		stop(): Terminates calibration thread and cleans up resources.
 	"""
-	def __init__(self, camObject, idName, res_rows, res_cols, secBetweenImages, numImages, timeoutSec, pattern_size, square_size, postFunction):
+	def __init__(self, camObject, idName, res_rows, res_cols, secBetweenImages, numImages, timeoutSec, pattern_size, square_size, postFunction, progressFunction=None):
 		"""Initialize camera calibration feature.
 
 		Args:
@@ -381,6 +382,8 @@ class _Calibrate():
 			pattern_size (tuple): Checkerboard dimensions (cols, rows) of internal corners.
 			square_size (float): Physical size of squares in world units.
 			postFunction (callable): Callback executed after calibration with results.
+			progressFunction (callable, optional): Callback executed on the calibration
+				thread at start and after each capture attempt.
 		"""
 		try:
 			self.camObject = camObject  # This is the parent!
@@ -410,6 +413,13 @@ class _Calibrate():
 			# Which 0.2.0 kwargs the callback accepts, checked once (None = all).
 			self._postFunctionKwargNames = _callbackKwargNames(self.postFunction)
 
+			self.progressFunction = progressFunction
+			if (progressFunction is not None):
+				self._progressFunctionKwargNames = _callbackKwargNames(progressFunction)
+
+			# Set by stop(); also wakes the thread from its wait between images.
+			self._stopEvent = threading.Event()
+
 			self.deque = deque(maxlen=1)
 			self.deque.append({'checkerboard': None, 'corners': None, 'count': 0, 'img_x_y': (), 'orig_x_y': ()})
 
@@ -424,6 +434,19 @@ class _Calibrate():
 									 self.deque[0]['count'],
 									 self.deque[0]['img_x_y'],
 									 self.deque[0]['orig_x_y'], addText=True)
+
+	def _reportProgress(self, count, boardFound, timeLastAccepted):
+		"""Call progressFunction (on this thread) with the kwargs it accepts; never raises."""
+		if (self.progressFunction is None):
+			return
+		kwargs = {'count': count, 'num_images': self.numImages, 'board_found': boardFound,
+				  'seconds_until_timeout': max(0, self.timeoutSec - (time.monotonic() - timeLastAccepted)),
+				  'state': 'running'}
+		accepted = self._progressFunctionKwargNames		# None: the callback takes **kwargs
+		try:
+			self.progressFunction(**{k: v for (k, v) in kwargs.items() if (accepted is None) or (k in accepted)})
+		except Exception as e:
+			self.camObject.logger.log(f'Error in calibration {self.idName} progressFunction: {e}', severity=olab_utils.SEVERITY_ERROR)
 
 	def _thread_Calibrate(self):
 		# See https://github.com/opencv/opencv/blob/master/samples/python/calibrate.py
@@ -464,6 +487,7 @@ class _Calibrate():
 			# timeoutSec counts from the last accepted board image (or from here).
 			timeLastAccepted = time.monotonic()
 			endReason = None
+			self._reportProgress(0, False, timeLastAccepted)
 
 			while self.isThreadActive:
 				if (not self.camObject.camOn):
@@ -498,14 +522,16 @@ class _Calibrate():
 				else:
 					self.deque.append({'checkerboard': None, 'corners': None, 'count': len(imgpoints), 'img_x_y': img_x_y, 'orig_x_y': orig_x_y})
 
+				self._reportProgress(len(imgpoints), bool(ret), timeLastAccepted)
+
 				if (len(imgpoints) >= self.numImages):
 					endReason = 'completed'
 					break
 
-				# Simplified version of rospy.sleep
+				# Wait between images; stop() ends the wait early.
 				delta = max(0, timeNow + self.threadSleep - time.monotonic())
 				if (delta > 0):
-					time.sleep(delta)
+					self._stopEvent.wait(delta)
 
 				# Never assign camOn to isThreadActive: that would undo a stop() made during the sleep.
 				if (not self.camObject.camOn):
@@ -562,6 +588,9 @@ class _Calibrate():
 		Launches a daemon thread that captures images at regular intervals, detects
 		checkerboard patterns, and computes calibration parameters.
 		Automatically registers a decoration function to visualize detected corners.
+
+		Returns:
+			bool: True if the thread was launched, False if starting it failed.
 		"""
 		try:
 			'''
@@ -582,11 +611,13 @@ class _Calibrate():
 			# and so a stop() issued before the thread's first line is not overwritten.
 			self.isThreadActive = True
 			calThread.start()
+			return True
 		except Exception as e:
 			self.camObject.logger.log(f'Error in calibrate start: {e}.', severity=olab_utils.SEVERITY_ERROR)
 			# Don't leave a stuck-active flag or a stray overlay from a failed start().
 			self.isThreadActive = False
 			self.stop()
+			return False
 
 	def stop(self):
 		"""Stop calibration thread and clean up resources.
@@ -607,6 +638,7 @@ class _Calibrate():
 				self.camObject.logger.log(f'Stopping calibrate {self.idName} thread.', severity=olab_utils.SEVERITY_INFO)
 
 				self.isThreadActive = False
+				self._stopEvent.set()
 				# Retain a terminal calibration result for callers/UI status.  Ordinary
 				# in-progress samples are still discarded when the user stops early.
 				if not (self.deque and isinstance(self.deque[-1], dict) and self.deque[-1].get('state') in _CALIB_TERMINAL_STATES):

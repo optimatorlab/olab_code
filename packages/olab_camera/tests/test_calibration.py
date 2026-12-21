@@ -378,6 +378,92 @@ def test_error_reason_and_callback_still_called():
     assert any('synthetic capture failure' in m for (m, _sev) in cam.logger.calls)
 
 
+# ---- progressFunction, stopCalibrate(), addCalibrate() return value ---------
+
+PROGRESS_KWARGS = {'count', 'num_images', 'board_found', 'seconds_until_timeout', 'state'}
+
+
+def _progress_all(calls):
+    def cb(**kw):
+        calls.append(kw)
+    return cb
+
+
+def _progress_some(calls):
+    def cb(count, board_found):
+        calls.append({'count': count, 'board_found': board_found})
+    return cb
+
+
+def _progress_none(calls):
+    def cb():
+        calls.append({})
+    return cb
+
+
+@pytest.mark.parametrize('make_cb,expected_keys', [
+    (_progress_all, PROGRESS_KWARGS),
+    (_progress_some, {'count', 'board_found'}),
+    (_progress_none, set()),
+], ids=['kwargs', 'named', 'no_args'])
+def test_progress_fires_at_start_and_after_each_attempt(board_frames, make_cb, expected_keys):
+    calls = []
+    cam = _FrameFeedCamera([board_frames[0], _blank(), board_frames[1]])
+    got = _run(cam, lambda **kw: None, numImages=2, timeoutSec=5, progressFunction=make_cb(calls))
+
+    assert got['reason'] == 'completed'
+    # Start, then board / no board / board (the completing attempt is reported too).
+    assert len(calls) == 4
+    assert all(set(c) == expected_keys for c in calls)
+    if 'count' in expected_keys:
+        assert [(c['count'], c['board_found']) for c in calls] == [(0, False), (1, True), (1, False), (2, True)]
+    if expected_keys == PROGRESS_KWARGS:
+        assert all(c['num_images'] == 2 and c['state'] == 'running' for c in calls)
+        assert calls[0]['seconds_until_timeout'] == pytest.approx(5, abs=0.5)
+        assert all(0 <= c['seconds_until_timeout'] <= 5 for c in calls)
+    assert not [m for (m, sev) in cam.logger.calls if sev == olab_utils.SEVERITY_ERROR]
+
+
+def test_raising_progress_callback_does_not_stop_the_run(board_frames):
+    def cb(**kw):
+        raise ValueError('ui gone')
+
+    cam = _FrameFeedCamera(board_frames)
+    got = _run(cam, lambda **kw: None, numImages=3, progressFunction=cb)
+    assert got['reason'] == 'completed' and got['success'] is True
+    assert any('progressFunction' in m and 'ui gone' in m
+               for (m, sev) in cam.logger.calls if sev == olab_utils.SEVERITY_ERROR)
+
+
+def test_stopCalibrate_and_addCalibrate_return_values():
+    cam = _FrameFeedCamera([_blank()])
+    assert cam.stopCalibrate() is False                 # nothing ever started
+
+    got, done, progress = {}, threading.Event(), []
+    def cb(**kw):
+        got.update(kw)
+        done.set()
+
+    started = cam.addCalibrate(postFunction=cb, progressFunction=lambda **kw: progress.append(kw),
+                               secBetweenImages=30, numImages=5, timeoutSec=60, pattern_size=PATTERN)
+    assert started is True
+    assert cam.addCalibrate(secBetweenImages=30, pattern_size=PATTERN) is False   # refused while running
+    assert any('already running' in m for (m, sev) in cam.logger.calls if sev == olab_utils.SEVERITY_ERROR)
+    # One attempt evaluated: the thread is now in (or entering) its 30 s wait.
+    assert _wait_until(lambda: len(progress) >= 2)
+
+    t0 = time.monotonic()
+    assert cam.stopCalibrate() is True
+    assert done.wait(5)
+    assert time.monotonic() - t0 < 1.0                  # not the 30 s between images
+    assert got['reason'] == 'stopped' and got['success'] is False
+    assert got['images_collected'] == 0 and got['mtx'] == []
+    assert cam.stopCalibrate() is False                 # already ended
+
+    assert cam.addCalibrate(secBetweenImages=30, timeoutSec=60, pattern_size=PATTERN) is True
+    assert cam.stopCalibrate() is True
+
+
 # ---- stop() keeps a finished run's result -----------------------------------
 
 @pytest.mark.parametrize('state', ['success', 'timeout', 'stopped', 'camera_off', 'error'])
@@ -386,6 +472,7 @@ def test_calibration_stop_preserves_terminal_result(state):
     feature.deque = collections.deque([{'state': state, 'resolution': '640x480'}], maxlen=1)
     feature.idName = 'default'
     feature.isThreadActive = True
+    feature._stopEvent = threading.Event()
 
     camera = type('Camera', (), {'calibrate': {'default': feature}, 'dec': {'dequeRemove': []}, 'logger': _Logger()})()
     feature.camObject = camera

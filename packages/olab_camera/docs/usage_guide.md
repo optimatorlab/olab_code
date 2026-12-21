@@ -780,6 +780,19 @@ and the camera recalibrated once (if 3+ views remain). `coverage` is
 `{'cells': fraction of a 3x3 image grid with detected corners,
 'tilted_views': views with the board tilted over 20 degrees}`.
 
+`addCalibrate()` returns `True` if the run started, `False` if it was refused
+(a calibration is already running) or failed to start. `progressFunction=pcb`
+is called once at start and once after every capture attempt with `count`
+(boards accepted so far), `num_images`, `board_found` (this attempt),
+`seconds_until_timeout` (from the last accepted board, or the start) and
+`state` (`'running'`; the end result comes only through `cb`'s `reason`).
+Like `cb`, it gets only the keywords it names (all of them with `**kwargs`).
+It runs on the calibration thread, so keep it quick; exceptions are logged
+and the run continues. `camera.stopCalibrate()` ends a run without waiting
+out `secBetweenImages` (a capture attempt already under way finishes first),
+with reason `'stopped'` and partial images discarded; it returns `True` if a
+run was stopped, `False` if none was running.
+
 ---
 
 ### Aruco Tags

@@ -702,7 +702,7 @@ class Camera():
 			self.logger.log(f'Error in addBarcode: {e}.', severity=olab_utils.SEVERITY_ERROR)
 
 
-	def addCalibrate(self, res_rows=None, res_cols=None, secBetweenImages=3, numImages=25, timeoutSec=20, pattern_size=(6,8), square_size=0.0254, postFunction=None):
+	def addCalibrate(self, res_rows=None, res_cols=None, secBetweenImages=3, numImages=25, timeoutSec=20, pattern_size=(6,8), square_size=0.0254, postFunction=None, progressFunction=None):
 		"""Start camera calibration process using a checkerboard pattern.
 
 		Creates and starts a _Calibrate instance that captures multiple images of a
@@ -725,9 +725,19 @@ class Camera():
 				`images_collected`, `coverage`, `sensor_model`, `sensor_mode` and
 				`reason` -- the newer ones only if the callback accepts them. See
 				the Calibration section of docs/usage_guide.md.
+			progressFunction (callable, optional): Called once at start and once after
+				each capture attempt, with keyword arguments `count` (boards accepted
+				so far), `num_images`, `board_found` (this attempt), `seconds_until_timeout`
+				and `state` ('running') -- only those the callback accepts. It runs on
+				the calibration thread, so it must return quickly; exceptions are logged.
+
+		Returns:
+			bool: True if the calibration started, False if it was refused (one is
+			already running) or failed to start.
 
 		Notes:
 			- Only one calibration instance ('default') can run at a time.
+			- stopCalibrate() ends a run early (reason 'stopped').
 			- Checkerboard must be held steady and fully visible in each captured frame.
 			- The result is not applied to the camera; call setIntrinsics() to use it.
 		"""
@@ -739,16 +749,37 @@ class Camera():
 			if (idName in self.calibrate):
 				if (getattr(self.calibrate[idName], 'isThreadActive', False)):
 					self.logger.log(f'A calibrate thread for {idName} is already running.', severity=olab_utils.SEVERITY_ERROR)
-					return
+					return False
 
 			res_rows  = self.defaultFromNone(res_rows,  self.res_rows,   int)
 			res_cols  = self.defaultFromNone(res_cols,  self.res_cols,   int)
 
-			self.calibrate[idName] = _Calibrate(self, idName, res_rows, res_cols, secBetweenImages, numImages, timeoutSec, pattern_size, square_size, postFunction)
-			self.calibrate[idName].start()
+			self.calibrate[idName] = _Calibrate(self, idName, res_rows, res_cols, secBetweenImages, numImages, timeoutSec, pattern_size, square_size, postFunction, progressFunction)
+			return self.calibrate[idName].start()
 
 		except Exception as e:
 			self.logger.log(f'Error in addCalibrate: {e}.', severity=olab_utils.SEVERITY_ERROR)
+			return False
+
+
+	def stopCalibrate(self, idName='default'):
+		"""Stop a running calibration started by addCalibrate().
+
+		The run ends with reason 'stopped' ('camera_off' if the camera is off),
+		success False and partial images discarded; its postFunction is still
+		called, on the calibration thread.
+
+		Args:
+			idName (str): Calibration instance to stop. Default 'default'.
+
+		Returns:
+			bool: True if a stop was signalled, False if no calibration was running.
+		"""
+		feature = self.calibrate.get(idName)
+		if (feature is None) or (not getattr(feature, 'isThreadActive', False)):
+			return False
+		feature.stop()
+		return True
 
 
 	def addFaceDetect(self, res_rows=None, res_cols=None, fps_target=5, postFunction=None, postFunctionArgs={}, color=(0,255,255), conf_threshold=0.7, model_name='face_detection_yunet_2023mar.onnx', device='cpu', modelPath=None, decorate=True, drawLandmarks=True):
