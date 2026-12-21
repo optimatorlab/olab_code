@@ -145,7 +145,7 @@ FEATURES = (
     "addCircle", "addText",
 )
 PYTHON_ONLY = {"logger", "pubCamStatusFunction", "postFunction", "postFunctionArgs",
-               "postPostFunction", "rs_module", "device_class", "device_kwargs"}
+               "postPostFunction", "progressFunction", "rs_module", "device_class", "device_kwargs"}
 STRUCTURED = {"paramDict", "profile_kwargs", "ids_of_interest", "configOverrides",
               "color", "roiBB", "pattern_size", "camera_kwargs", "mic_kwargs"}
 FEATURE_STORES = {

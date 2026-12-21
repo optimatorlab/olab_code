@@ -45,6 +45,11 @@ def test_schema_exposes_known_feature_choices(tmp_path: Path):
     assert choices["algorithm"] == ("sort", "bytetrack", "ocsort", "botsort")
 
 
+def test_calibrate_callbacks_are_python_only(tmp_path: Path):
+    rows = {row["name"]: row for row in _session(tmp_path).schema()["features"]["addCalibrate"]}
+    assert rows["postFunction"]["pythonOnly"] and rows["progressFunction"]["pythonOnly"]
+
+
 def test_camera_backend_device_param_is_not_a_cpu_gpu_dropdown(tmp_path: Path):
     # CHOICES["device"] means CPU/GPU for addUltralytics/addRFDETR, but a camera
     # backend's own "device" parameter is a video source path -- regression
