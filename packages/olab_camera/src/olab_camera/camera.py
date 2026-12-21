@@ -270,6 +270,7 @@ class Camera():
 		self.barcode     = {}
 		self.qr          = {}
 		self.calibrate   = {}
+		self._calibrateLock = threading.Lock()		# addCalibrate()'s check-and-start
 		self.timelapse   = {}
 		self.facedetect  = {}
 		self.ultralytics = {}
@@ -746,16 +747,18 @@ class Camera():
 			# self.calibrate is a dictionary.  We'll limit ourselves to just 1 calibration thread, though.
 			idName = 'default'
 
-			if (idName in self.calibrate):
-				if (getattr(self.calibrate[idName], 'isThreadActive', False)):
-					self.logger.log(f'A calibrate thread for {idName} is already running.', severity=olab_utils.SEVERITY_ERROR)
-					return False
-
 			res_rows  = self.defaultFromNone(res_rows,  self.res_rows,   int)
 			res_cols  = self.defaultFromNone(res_cols,  self.res_cols,   int)
 
-			self.calibrate[idName] = _Calibrate(self, idName, res_rows, res_cols, secBetweenImages, numImages, timeoutSec, pattern_size, square_size, postFunction, progressFunction)
-			return self.calibrate[idName].start()
+			# Locked so concurrent callers can't both pass the check and both start a thread.
+			with self._calibrateLock:
+				if (idName in self.calibrate):
+					if (getattr(self.calibrate[idName], 'isThreadActive', False)):
+						self.logger.log(f'A calibrate thread for {idName} is already running.', severity=olab_utils.SEVERITY_ERROR)
+						return False
+
+				self.calibrate[idName] = _Calibrate(self, idName, res_rows, res_cols, secBetweenImages, numImages, timeoutSec, pattern_size, square_size, postFunction, progressFunction)
+				return self.calibrate[idName].start()
 
 		except Exception as e:
 			self.logger.log(f'Error in addCalibrate: {e}.', severity=olab_utils.SEVERITY_ERROR)
@@ -765,21 +768,22 @@ class Camera():
 	def stopCalibrate(self, idName='default'):
 		"""Stop a running calibration started by addCalibrate().
 
-		The run ends with reason 'stopped' ('camera_off' if the camera is off),
-		success False and partial images discarded; its postFunction is still
-		called, on the calibration thread.
+		When this returns True the run ends with reason 'stopped' ('camera_off'
+		if the camera is off), success False and partial images discarded, even
+		if it had just collected its last image or reached its timeout; its
+		postFunction is still called, on the calibration thread.
 
 		Args:
 			idName (str): Calibration instance to stop. Default 'default'.
 
 		Returns:
-			bool: True if a stop was signalled, False if no calibration was running.
+			bool: True if the stop was accepted, False if no calibration was
+			running or the run had already settled how it ends.
 		"""
 		feature = self.calibrate.get(idName)
-		if (feature is None) or (not getattr(feature, 'isThreadActive', False)):
+		if (feature is None):
 			return False
-		feature.stop()
-		return True
+		return feature._requestStop()
 
 
 	def addFaceDetect(self, res_rows=None, res_cols=None, fps_target=5, postFunction=None, postFunctionArgs={}, color=(0,255,255), conf_threshold=0.7, model_name='face_detection_yunet_2023mar.onnx', device='cpu', modelPath=None, decorate=True, drawLandmarks=True):

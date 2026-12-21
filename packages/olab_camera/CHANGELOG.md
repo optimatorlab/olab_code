@@ -22,8 +22,8 @@ Details in `docs/usage_guide.md`.
 - `addCalibrate(progressFunction=...)`: called at start and after each capture
   attempt with `count`, `num_images`, `board_found`, `seconds_until_timeout`,
   `state` (only the kwargs the callback accepts).
-- `Camera.stopCalibrate(idName='default')`; returns `True` if a run was stopped,
-  `False` if none was running.
+- `Camera.stopCalibrate(idName='default')`; returns `True` if the stop was
+  accepted (the run then ends `'stopped'`), `False` if none was running.
 - `addCalibrate()` returns `True` when the run starts, `False` when refused
   (one already running) or it fails to start (previously always `None`).
 

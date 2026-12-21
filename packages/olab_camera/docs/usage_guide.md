@@ -790,8 +790,9 @@ Like `cb`, it gets only the keywords it names (all of them with `**kwargs`).
 It runs on the calibration thread, so keep it quick; exceptions are logged
 and the run continues. `camera.stopCalibrate()` ends a run without waiting
 out `secBetweenImages` (a capture attempt already under way finishes first),
-with reason `'stopped'` and partial images discarded; it returns `True` if a
-run was stopped, `False` if none was running.
+with reason `'stopped'` and partial images discarded; it returns `True` if the
+stop was accepted (the run then never ends `'completed'` or `'timeout'`),
+`False` if none was running or the run had already settled how it ends.
 
 ---
 

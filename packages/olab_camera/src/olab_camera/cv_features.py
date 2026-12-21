@@ -419,6 +419,9 @@ class _Calibrate():
 
 			# Set by stop(); also wakes the thread from its wait between images.
 			self._stopEvent = threading.Event()
+			# Once the thread fixes how the run ends, _requestStop() refuses.
+			self._outcomeLock  = threading.Lock()
+			self._outcomeFixed = False
 
 			self.deque = deque(maxlen=1)
 			self.deque.append({'checkerboard': None, 'corners': None, 'count': 0, 'img_x_y': (), 'orig_x_y': ()})
@@ -541,6 +544,12 @@ class _Calibrate():
 					endReason = 'timeout'
 					break
 
+			with self._outcomeLock:
+				# A stop accepted before this point wins over 'completed'/'timeout'.
+				if (self._stopEvent.is_set() and (endReason != 'camera_off')):
+					endReason = None
+				self._outcomeFixed = True
+
 			if (endReason == 'completed'):
 				result = _calibrateFromViews(objpoints, imgpoints, gray.shape[::-1])
 				self.camObject.logger.log(f'Calibration {self.idName} at {self.resolution}: rms {result["rms"]:.3f} px, '
@@ -557,6 +566,8 @@ class _Calibrate():
 			self.camObject.logger.log(f'Error in calibration {self.idName} thread: {e}', severity=olab_utils.SEVERITY_ERROR)
 
 		finally:
+			with self._outcomeLock:
+				self._outcomeFixed = True
 			ok = out['success']
 			sensor_model = sensorInfo.get('model') if sensorInfo else None
 			sensor_mode  = sensorInfo.get('mode') if sensorInfo else None
@@ -618,6 +629,14 @@ class _Calibrate():
 			self.isThreadActive = False
 			self.stop()
 			return False
+
+	def _requestStop(self):
+		"""stop() if the run is active and its ending not yet fixed; True if it was."""
+		with self._outcomeLock:
+			if ((not self.isThreadActive) or self._outcomeFixed):
+				return False
+			self.stop()
+			return True
 
 	def stop(self):
 		"""Stop calibration thread and clean up resources.

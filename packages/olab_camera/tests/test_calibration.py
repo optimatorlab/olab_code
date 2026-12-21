@@ -464,6 +464,49 @@ def test_stopCalibrate_and_addCalibrate_return_values():
     assert cam.stopCalibrate() is True
 
 
+def test_stop_accepted_from_the_final_progress_call_ends_stopped(board_frames):
+    cam = _FrameFeedCamera(board_frames)
+    accepted = []
+
+    def progress(count, num_images):
+        if count == num_images:
+            accepted.append(cam.stopCalibrate())
+
+    got = _run(cam, lambda **kw: None, numImages=2, progressFunction=progress)
+    assert accepted == [True]
+    assert got['reason'] == 'stopped' and got['success'] is False
+    assert got['mtx'] == [] and got['rms'] is None
+    assert cam.calibrate['default'].deque[-1]['state'] == 'stopped'
+
+
+def test_concurrent_addCalibrate_starts_exactly_one_run(monkeypatch):
+    import olab_camera.camera as camera_module
+
+    class _SlowStart(_Calibrate):
+        def start(self):
+            time.sleep(0.05)        # widen the gap between the active check and the start
+            return super().start()
+
+    monkeypatch.setattr(camera_module, '_Calibrate', _SlowStart)
+    cam = _FrameFeedCamera([_blank()])
+    barrier = threading.Barrier(4)
+    results = []
+
+    def add():
+        barrier.wait()
+        results.append(cam.addCalibrate(secBetweenImages=30, timeoutSec=60, pattern_size=PATTERN))
+
+    threads = [threading.Thread(target=add) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+    assert sorted(results) == [False, False, False, True]
+    errors = [m for (m, sev) in cam.logger.calls if sev == olab_utils.SEVERITY_ERROR]
+    assert sum('already running' in m for m in errors) == 3
+    assert cam.stopCalibrate() is True
+
+
 # ---- stop() keeps a finished run's result -----------------------------------
 
 @pytest.mark.parametrize('state', ['success', 'timeout', 'stopped', 'camera_off', 'error'])
