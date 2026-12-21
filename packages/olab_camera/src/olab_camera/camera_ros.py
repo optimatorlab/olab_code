@@ -124,14 +124,12 @@ class CameraROS(Camera):
 			# Are we zooming?
 			frame = self.zoomFunction(frame)
 
-			self.frameDeque.append(frame) # OpenCV >= 3.0:
+			self._appendFrameWithMeta(frame)
 					
 			# Only call this if we actually have optical flow capabilities/hardware
 			# if (self.vhcl.useOptFlowCam):
 			#	self.vhcl.optFlowPub(self.myNumpyArray, self.vhcl.oflow.camera_matrix, self.vhcl.oflow.dist_coeffs)
 
-			self.announceCondition()
-			
 			self.calcFramerate(self.fps['capture'], 'capture')
 			
 		except Exception as e:
@@ -255,6 +253,7 @@ class CameraROS(Camera):
 					
 			print(self.topic)
 					
+			self._resetFrameSequence()
 			self.camOn = True
 
 			self.camTopicSubscriber = rospy.Subscriber(self.topic, CompressedImage, self.callback_CompressedImage)

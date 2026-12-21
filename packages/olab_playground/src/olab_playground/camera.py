@@ -145,7 +145,7 @@ FEATURES = (
     "addCircle", "addText",
 )
 PYTHON_ONLY = {"logger", "pubCamStatusFunction", "postFunction", "postFunctionArgs",
-               "postPostFunction", "rs_module", "device_class", "device_kwargs"}
+               "postPostFunction", "progressFunction", "rs_module", "device_class", "device_kwargs"}
 STRUCTURED = {"paramDict", "profile_kwargs", "ids_of_interest", "configOverrides",
               "color", "roiBB", "pattern_size", "camera_kwargs", "mic_kwargs"}
 FEATURE_STORES = {
@@ -312,6 +312,9 @@ def _browser_feature_output(value: Any) -> Any:
     if not isinstance(value, dict):
         return _jsonable(value)
     output = dict(value)
+    # Per-frame ArUco meta changes every poll and would force a re-render; the
+    # enabled backends only report host time, so nothing useful is lost.
+    output.pop("frame_meta", None)
     mask_items = next((output[key] for key in ("masks_data", "masks", "masks_xy")
                        if key in output and output[key] is not None and len(output[key])), None)
     if mask_items is not None:

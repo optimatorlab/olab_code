@@ -6,6 +6,8 @@ argument and is composed onto it (e.g. `self.aruco[idName] = _Aruco(self, ...)`)
 rather than inherited, so none of these need to import `Camera` itself.
 """
 
+import inspect
+import math
 import os
 import threading
 import time
@@ -17,6 +19,83 @@ import numpy as np
 import olab_utils				# A bunch of (somewhat) helpful functions and variables
 
 from .streaming import _make_fps_dict
+
+
+# ---- Calibration helpers (reusable by other targets, e.g. ChArUco, #92) ----
+# Outlier views: RMS error over BOTH 2x the median and 1 px; dropped only if 3+ views remain.
+_CALIB_OUTLIER_MEDIAN_FACTOR = 2.0
+_CALIB_OUTLIER_MIN_PX        = 1.0
+_CALIB_MIN_VIEWS_AFTER_DROP  = 3
+_CALIB_TILT_THRESHOLD_DEG    = 20.0		# a view is "tilted" beyond this
+_CALIB_COVERAGE_GRID         = 3		# 3x3 cells
+
+# _Calibrate deque 'state' values that mark a finished run (kept by stop()).
+_CALIB_TERMINAL_STATES = frozenset({'success', 'timeout', 'stopped', 'camera_off', 'error'})
+
+
+def _callbackKwargNames(func):
+	"""None if `func` takes **kwargs, else the frozenset of names it accepts by keyword."""
+	try:
+		params = inspect.signature(func).parameters.values()
+	except (TypeError, ValueError):
+		return frozenset()
+	if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params):
+		return None
+	return frozenset(p.name for p in params
+					 if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY))
+
+
+def _viewReprojection(objpoints, imgpoints, rvecs, tvecs, mtx, dist):
+	"""Per view: (RMS error in px, L2 norm / N -- the term summed into total_error since 0.1.0)."""
+	viewRms, viewL2N = [], []
+	for i in range(len(objpoints)):
+		projected, _ = cv2.projectPoints(objpoints[i], rvecs[i], tvecs[i], mtx, dist)
+		# Plain (N, 2) float64 for both: OpenCV versions disagree on corner array layout.
+		pts1 = np.asarray(imgpoints[i], dtype=np.float64).reshape(-1, 2)
+		pts2 = np.asarray(projected, dtype=np.float64).reshape(-1, 2)
+		viewRms.append(float(np.sqrt(np.mean(np.sum((pts1 - pts2)**2, axis=1)))))
+		viewL2N.append(float(cv2.norm(pts1, pts2, cv2.NORM_L2)/len(pts2)))
+	return (viewRms, viewL2N)
+
+
+def _calibrationCoverage(imgpoints, rvecs, imageSize):
+	"""{'cells': fraction of a 3x3 image grid with a detected point, 'tilted_views': int}."""
+	(w, h) = imageSize
+	n = _CALIB_COVERAGE_GRID
+	occupied = np.zeros((n, n), dtype=bool)
+	for pts in imgpoints:
+		pts = np.asarray(pts, dtype=np.float64).reshape(-1, 2)
+		occupied[np.clip((pts[:, 1] * n / h).astype(int), 0, n - 1),
+				 np.clip((pts[:, 0] * n / w).astype(int), 0, n - 1)] = True
+	# R[2, 2] = cos(angle between the board normal and the optical axis).
+	tilted = 0
+	for rvec in rvecs:
+		cosTilt = abs(float(cv2.Rodrigues(np.asarray(rvec, dtype=np.float64))[0][2, 2]))
+		tilted += int(math.degrees(math.acos(min(1.0, cosTilt))) > _CALIB_TILT_THRESHOLD_DEG)
+	return {'cells': float(occupied.sum()) / (n * n), 'tilted_views': tilted}
+
+
+def _calibrateFromViews(objpoints, imgpoints, imageSize):
+	"""cv2.calibrateCamera(), then drop outlier views and calibrate once more if any."""
+	imageSize = tuple(int(v) for v in imageSize)
+	collected = len(objpoints)
+	(ret, mtx, dist, rvecs, tvecs) = cv2.calibrateCamera(objpoints, imgpoints, imageSize, None, None)
+	(viewRms, viewL2N) = _viewReprojection(objpoints, imgpoints, rvecs, tvecs, mtx, dist)
+
+	median = float(np.median(viewRms))
+	keep = [i for (i, e) in enumerate(viewRms)
+			if not ((e > _CALIB_OUTLIER_MEDIAN_FACTOR * median) and (e > _CALIB_OUTLIER_MIN_PX))]
+	if (len(keep) < collected) and (len(keep) >= _CALIB_MIN_VIEWS_AFTER_DROP):
+		objpoints = [objpoints[i] for i in keep]
+		imgpoints = [imgpoints[i] for i in keep]
+		(ret, mtx, dist, rvecs, tvecs) = cv2.calibrateCamera(objpoints, imgpoints, imageSize, None, None)
+		(viewRms, viewL2N) = _viewReprojection(objpoints, imgpoints, rvecs, tvecs, mtx, dist)
+
+	total_error = float(sum(viewL2N))
+	return {'rms': float(ret), 'mtx': mtx, 'dist': dist,
+			'total_error': total_error, 'mean_error': total_error/len(objpoints),
+			'images_used': len(objpoints), 'images_collected': collected,
+			'coverage': _calibrationCoverage(imgpoints, rvecs, imageSize)}
 
 
 class _Aruco():
@@ -37,7 +116,8 @@ class _Aruco():
 		postFunctionArgs (dict): Arguments for postFunction
 		config (dict): Drawing configuration (colors, line thickness, etc.)
 		ids_of_interest (list): List of specific marker IDs to track (None for all)
-		deque (deque): Most recent detection results {'ids', 'corners', 'centers', 'rotations'}
+		deque (deque): Most recent detection results {'ids', 'corners', 'centers',
+			'rotations', 'frame_meta'} (frame_meta: see getFrameAndMeta()).
 
 	Methods:
 		start(): Start the detection thread
@@ -74,7 +154,7 @@ class _Aruco():
 		self.fps = _make_fps_dict(recheckInterval=5)
 
 		self.deque = deque(maxlen=1)
-		self.deque.append({'ids': None, 'corners': [], 'centers': [], 'rotations': []})
+		self.deque.append({'ids': None, 'corners': [], 'centers': [], 'rotations': [], 'frame_meta': None})
 
 		(self.cv2dict, self.cv2params) = olab_utils._resolveArucoDictAndParams(
 			olab_utils.ARUCO_DICT[idName]['dict'])
@@ -117,7 +197,7 @@ class _Aruco():
 				else:
 					resOption = img_x_y
 
-				img = self.camObject.getFrameCopy(colorOption='gray', resOption=resOption)
+				(img, frameMeta) = self.camObject.getFrameCopyAndMeta(colorOption='gray', resOption=resOption)
 
 				# `corners` will be of same scale as original (captured) image
 				(corners, ids, rejected, centers, rotations) = olab_utils.arucoDetectMarkers(img,
@@ -153,13 +233,13 @@ class _Aruco():
 				# Add detection info to deque:
 				# print(len(self.deque))
 				if (self.ids_of_interest is None):
-					self.deque.append({'ids': ids, 'corners': corners, 'centers': centers, 'rotations': rotations})
+					self.deque.append({'ids': ids, 'corners': corners, 'centers': centers, 'rotations': rotations, 'frame_meta': frameMeta})
 				else:
 					indices = olab_utils.arucoFindTagIndicesList(ids, self.ids_of_interest)
 					if (len(indices)):
-						self.deque.append({'ids': ids[indices], 'corners': corners[indices], 'centers': centers[indices], 'rotations': rotations[indices]})
+						self.deque.append({'ids': ids[indices], 'corners': corners[indices], 'centers': centers[indices], 'rotations': rotations[indices], 'frame_meta': frameMeta})
 					else:
-						self.deque.append({'ids': [], 'corners': [], 'centers': [], 'rotations': []})
+						self.deque.append({'ids': [], 'corners': [], 'centers': [], 'rotations': [], 'frame_meta': frameMeta})
 
 
 					'''
@@ -267,8 +347,8 @@ class _Calibrate():
 
 	This class performs camera calibration by detecting checkerboard patterns in captured
 	frames and computing the camera's intrinsic matrix and distortion coefficients.
-	Calibration runs in a separate thread and collects images at specified intervals
-	until the required number of valid detections is obtained or a timeout occurs.
+	Run end conditions, callback arguments and outlier/coverage rules: see the
+	Calibration section of docs/usage_guide.md.
 
 	Attributes:
 		camObject: Parent Camera instance managing this calibration feature.
@@ -276,10 +356,11 @@ class _Calibrate():
 		res_rows (int): Target vertical resolution in pixels.
 		res_cols (int): Target horizontal resolution in pixels.
 		numImages (int): Number of checkerboard detections required for calibration.
-		timeoutSec (float): Maximum time in seconds to wait for calibration completion.
+		timeoutSec (float): Seconds without a new accepted board image before 'timeout'.
 		pattern_size (tuple): Checkerboard dimensions as (cols, rows) of internal corners.
 		square_size (float): Physical size of checkerboard squares in world units.
 		postFunction (callable): Callback function invoked after calibration completes.
+		progressFunction (callable): Optional callback invoked at start and after each capture attempt.
 		deque (collections.deque): Thread-safe storage for latest detection results.
 		isThreadActive (bool): Flag indicating if calibration thread is running.
 
@@ -287,7 +368,7 @@ class _Calibrate():
 		start(): Initiates calibration thread and begins collecting checkerboard images.
 		stop(): Terminates calibration thread and cleans up resources.
 	"""
-	def __init__(self, camObject, idName, res_rows, res_cols, secBetweenImages, numImages, timeoutSec, pattern_size, square_size, postFunction):
+	def __init__(self, camObject, idName, res_rows, res_cols, secBetweenImages, numImages, timeoutSec, pattern_size, square_size, postFunction, progressFunction=None):
 		"""Initialize camera calibration feature.
 
 		Args:
@@ -297,10 +378,12 @@ class _Calibrate():
 			res_cols (int): Target horizontal resolution in pixels.
 			secBetweenImages (float): Time in seconds between image captures.
 			numImages (int): Number of valid checkerboard detections needed.
-			timeoutSec (float): Maximum calibration duration in seconds.
+			timeoutSec (float): Seconds without a new accepted board image before 'timeout'.
 			pattern_size (tuple): Checkerboard dimensions (cols, rows) of internal corners.
 			square_size (float): Physical size of squares in world units.
 			postFunction (callable): Callback executed after calibration with results.
+			progressFunction (callable, optional): Callback executed on the calibration
+				thread at start and after each capture attempt.
 		"""
 		try:
 			self.camObject = camObject  # This is the parent!
@@ -327,13 +410,25 @@ class _Calibrate():
 				self.postFunction = olab_utils._passFunction
 			else:
 				self.postFunction = postFunction
+			# Which 0.2.0 kwargs the callback accepts, checked once (None = all).
+			self._postFunctionKwargNames = _callbackKwargNames(self.postFunction)
+
+			self.progressFunction = progressFunction
+			if (progressFunction is not None):
+				self._progressFunctionKwargNames = _callbackKwargNames(progressFunction)
+
+			# Set by stop(); also wakes the thread from its wait between images.
+			self._stopEvent = threading.Event()
+			# Once the thread fixes how the run ends, _requestStop() refuses.
+			self._outcomeLock  = threading.Lock()
+			self._outcomeFixed = False
 
 			self.deque = deque(maxlen=1)
 			self.deque.append({'checkerboard': None, 'corners': None, 'count': 0, 'img_x_y': (), 'orig_x_y': ()})
 
 			self.isThreadActive = False
 		except Exception as e:
-			self.camObject.logger.log(f'Error in barcode init: {e}.', severity=olab_utils.SEVERITY_ERROR)
+			self.camObject.logger.log(f'Error in calibrate init: {e}.', severity=olab_utils.SEVERITY_ERROR)
 
 	def _decorate(self, img, **kwargs):
 		olab_utils.decorateCalibrate(img,
@@ -343,6 +438,19 @@ class _Calibrate():
 									 self.deque[0]['img_x_y'],
 									 self.deque[0]['orig_x_y'], addText=True)
 
+	def _reportProgress(self, count, boardFound, timeLastAccepted):
+		"""Call progressFunction (on this thread) with the kwargs it accepts; never raises."""
+		if (self.progressFunction is None):
+			return
+		kwargs = {'count': count, 'num_images': self.numImages, 'board_found': boardFound,
+				  'seconds_until_timeout': max(0, self.timeoutSec - (time.monotonic() - timeLastAccepted)),
+				  'state': 'running'}
+		accepted = self._progressFunctionKwargNames		# None: the callback takes **kwargs
+		try:
+			self.progressFunction(**{k: v for (k, v) in kwargs.items() if (accepted is None) or (k in accepted)})
+		except Exception as e:
+			self.camObject.logger.log(f'Error in calibration {self.idName} progressFunction: {e}', severity=olab_utils.SEVERITY_ERROR)
+
 	def _thread_Calibrate(self):
 		# See https://github.com/opencv/opencv/blob/master/samples/python/calibrate.py
 		# See https://learnopencv.com/camera-calibration-using-opencv/
@@ -350,7 +458,7 @@ class _Calibrate():
 		# Defining the dimensions of checkerboard
 		CHECKERBOARD = self.pattern_size   # e.g., (6,9)
 
-		# FIXME -- What is this???
+		# cornerSubPix() stopping rule: 30 iterations or a move under 0.001 px.
 		criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001)
 
 		# Create vector to store vectors of 3D points for each checkerboard image
@@ -363,12 +471,10 @@ class _Calibrate():
 		objp[0,:,:2] = np.mgrid[0:CHECKERBOARD[0], 0:CHECKERBOARD[1]].T.reshape(-1, 2)
 		objp *= self.square_size
 
-		# Initialize return values
-		success     = False
-		mtx         = []
-		dist        = []
-		total_error = -1
-		mean_error  = -1
+		# The result, holding failure values until a run completes.
+		out = {'success': False, 'mtx': [], 'dist': [], 'total_error': -1, 'mean_error': -1,
+			   'rms': None, 'images_used': 0, 'coverage': None, 'reason': 'error'}
+		sensorInfo = None
 
 		img_x_y  = (self.res_cols, self.res_rows)
 		orig_x_y = (self.camObject.res_cols, self.camObject.res_rows)
@@ -377,12 +483,22 @@ class _Calibrate():
 		else:
 			resOption = img_x_y
 
-		timeStart = time.time()
-
 		try:
+			# The sensor mode the images are collected in.
+			sensorInfo = self.camObject.getSensorInfo()
+
+			# timeoutSec counts from the last accepted board image (or from here).
+			timeLastAccepted = time.monotonic()
+			endReason = None
+			self._reportProgress(0, False, timeLastAccepted)
+
 			while self.isThreadActive:
+				if (not self.camObject.camOn):
+					endReason = 'camera_off'
+					break
+
 				# We should be going very slowly...no need to wait for next frame.
-				timeNow = time.time()
+				timeNow = time.monotonic()
 
 				gray = self.camObject.getFrameCopy(colorOption='gray', resOption=resOption)
 
@@ -402,103 +518,90 @@ class _Calibrate():
 
 					imgpoints.append(corners2)
 
-					# Draw and display the corners
-					# FIXME -- Need to decorate
-					# img = cv2.drawChessboardCorners(img, CHECKERBOARD, corners2, ret)
-					#
-
 					# Add detection info to deque:
 					self.deque.append({'checkerboard': CHECKERBOARD, 'corners': corners2, 'count': len(imgpoints), 'img_x_y': img_x_y, 'orig_x_y': orig_x_y})
 
-					# Reset timer
-					timeStart = time.time()
+					timeLastAccepted = time.monotonic()
 				else:
 					self.deque.append({'checkerboard': None, 'corners': None, 'count': len(imgpoints), 'img_x_y': img_x_y, 'orig_x_y': orig_x_y})
 
+				self._reportProgress(len(imgpoints), bool(ret), timeLastAccepted)
 
-				# Do some post-processing:
-				# self.postFunction()
+				if (len(imgpoints) >= self.numImages):
+					endReason = 'completed'
+					break
 
-				# Simplified version of rospy.sleep
-				delta = max(0, timeNow + self.threadSleep - time.time())
+				# Wait between images; stop() ends the wait early.
+				delta = max(0, timeNow + self.threadSleep - time.monotonic())
 				if (delta > 0):
-					time.sleep(delta)
+					self._stopEvent.wait(delta)
 
-				# Only ever clear the flag here: assigning camOn would undo a stop() made during the sleep.
+				# Never assign camOn to isThreadActive: that would undo a stop() made during the sleep.
 				if (not self.camObject.camOn):
-					self.isThreadActive = False
-				if ((time.time() - timeStart >= self.timeoutSec) or (len(imgpoints) >= self.numImages)):
-					self.isThreadActive = False
+					endReason = 'camera_off'
+					break
+				if (time.monotonic() - timeLastAccepted >= self.timeoutSec):
+					endReason = 'timeout'
+					break
 
+			with self._outcomeLock:
+				# A stop accepted before this point wins over 'completed'/'timeout'.
+				if (self._stopEvent.is_set() and (endReason != 'camera_off')):
+					endReason = None
+				self._outcomeFixed = True
 
-			if (len(imgpoints) >= self.numImages):
-				"""
-				Perform camera calibration by
-				passing the value of known 3D points (objpoints)
-				and corresponding pixel coordinates of the
-				detected corners (imgpoints)
-				"""
-				ret, mtx, dist, rvecs, tvecs = cv2.calibrateCamera(objpoints, imgpoints, gray.shape[::-1], None, None)
-
-				# self.camObject.logger.log(f'Error in barcode init: {e}.', severity=olab_utils.SEVERITY_ERROR)
-				print("Camera matrix : \n")
-				print(mtx)
-				print("dist : \n")
-				print(dist)
-				print("rvecs : \n")
-				print(rvecs)
-				print("tvecs : \n")
-				print(tvecs)
-				print(f"Resolution: {self.resolution}")
-
-				# Check Reprojection Error.
-				# See bottom of https://docs.opencv.org/4.x/dc/dbb/tutorial_py_calibration.html
-				total_error = 0
-				for i in range(len(objpoints)):
-					imgpoints2, _ = cv2.projectPoints(objpoints[i], rvecs[i], tvecs[i], mtx, dist)
-					# cv2.norm requires its two inputs' OpenCV types to match exactly. That's
-					# not guaranteed here: findChessboardCorners()/cornerSubPix() and
-					# projectPoints() aren't guaranteed to agree on shape/channel layout for
-					# the same logical (N, 2) point set -- e.g. OpenCV 5 changed
-					# findChessboardCorners()/cornerSubPix() to return a single-channel
-					# (N, 2) array where projectPoints() still returns 2-channel (N, 1, 2).
-					# Reshaping both to a plain (N, 2) float64 array sidesteps that
-					# version-dependent mismatch entirely.
-					pts1 = np.asarray(imgpoints[i], dtype=np.float64).reshape(-1, 2)
-					pts2 = np.asarray(imgpoints2, dtype=np.float64).reshape(-1, 2)
-					error = cv2.norm(pts1, pts2, cv2.NORM_L2)/len(pts2)
-					total_error += error
-				print( "\ntotal error: {}".format(total_error) )
-				mean_error = total_error/len(objpoints)
-				print( "mean error: {}".format(mean_error) )
-
-				success = True
-				self.deque.append({'state': 'success', 'reason': 'completed',
-					'resolution': self.resolution, 'count': len(imgpoints), 'rms': float(ret),
-					'mean_error': float(mean_error), 'matrix': mtx, 'dist': dist})
+			if (endReason == 'completed'):
+				result = _calibrateFromViews(objpoints, imgpoints, gray.shape[::-1])
+				self.camObject.logger.log(f'Calibration {self.idName} at {self.resolution}: rms {result["rms"]:.3f} px, '
+					f'{result["images_used"]}/{len(imgpoints)} images used, coverage {result["coverage"]}, '
+					f'matrix {result["mtx"].tolist()}, dist {result["dist"].ravel().tolist()}', severity=olab_utils.SEVERITY_INFO)
+				out.update({k: result[k] for k in ('mtx', 'dist', 'total_error', 'mean_error', 'rms', 'images_used', 'coverage')},
+						   success=True, reason='completed')
 			else:
-				reason = 'timeout' if self.camObject.camOn else 'stopped'
-				self.deque.append({'state': reason, 'reason': reason,
-					'resolution': self.resolution, 'count': len(imgpoints),
-					'rms': None, 'mean_error': None, 'matrix': None, 'dist': None})
-
-			self.stop()
+				# No reason of its own means stop() ended the loop with the camera still on.
+				out['reason'] = endReason or 'stopped'
+				self.camObject.logger.log(f'Calibration {self.idName} ended without a result ({out["reason"]}) after {len(imgpoints)} of {self.numImages} images.', severity=olab_utils.SEVERITY_INFO)
 
 		except Exception as e:
-			self.stop()
 			self.camObject.logger.log(f'Error in calibration {self.idName} thread: {e}', severity=olab_utils.SEVERITY_ERROR)
 
 		finally:
-			self.postFunction(success=success, res=f'{self.res_cols}x{self.res_rows}', mtx=mtx, dist=dist, total_error=total_error, mean_error=mean_error)
+			with self._outcomeLock:
+				self._outcomeFixed = True
+			ok = out['success']
+			sensor_model = sensorInfo.get('model') if sensorInfo else None
+			sensor_mode  = sensorInfo.get('mode') if sensorInfo else None
+			self.deque.append({'state': 'success' if ok else out['reason'], 'reason': out['reason'],
+				'resolution': self.resolution, 'count': len(imgpoints),
+				'rms': out['rms'], 'mean_error': out['mean_error'] if ok else None,
+				'total_error': out['total_error'] if ok else None,
+				'matrix': out['mtx'] if ok else None, 'dist': out['dist'] if ok else None,
+				'images_used': out['images_used'], 'images_collected': len(imgpoints),
+				'coverage': out['coverage'], 'sensor_model': sensor_model, 'sensor_mode': sensor_mode})
+			self.stop()
+
+			kwargs = {'success': ok, 'res': f'{self.res_cols}x{self.res_rows}', 'mtx': out['mtx'], 'dist': out['dist'],
+					  'total_error': out['total_error'], 'mean_error': out['mean_error']}
+			newKwargs = {'rms': out['rms'], 'images_used': out['images_used'], 'images_collected': len(imgpoints),
+						 'coverage': out['coverage'], 'sensor_model': sensor_model, 'sensor_mode': sensor_mode,
+						 'reason': out['reason']}
+			accepted = self._postFunctionKwargNames		# None: the callback takes **kwargs
+			kwargs.update({k: v for (k, v) in newKwargs.items() if (accepted is None) or (k in accepted)})
+			try:
+				self.postFunction(**kwargs)
+			except Exception as e:
+				self.camObject.logger.log(f'Error in calibration {self.idName} postFunction: {e}', severity=olab_utils.SEVERITY_ERROR)
 
 
 	def start(self):
 		"""Start calibration thread to collect checkerboard images.
 
 		Launches a daemon thread that captures images at regular intervals, detects
-		checkerboard patterns, and computes calibration parameters. The thread
-		terminates when sufficient valid detections are collected or timeout occurs.
+		checkerboard patterns, and computes calibration parameters.
 		Automatically registers a decoration function to visualize detected corners.
+
+		Returns:
+			bool: True if the thread was launched, False if starting it failed.
 		"""
 		try:
 			'''
@@ -519,11 +622,21 @@ class _Calibrate():
 			# and so a stop() issued before the thread's first line is not overwritten.
 			self.isThreadActive = True
 			calThread.start()
+			return True
 		except Exception as e:
 			self.camObject.logger.log(f'Error in calibrate start: {e}.', severity=olab_utils.SEVERITY_ERROR)
 			# Don't leave a stuck-active flag or a stray overlay from a failed start().
 			self.isThreadActive = False
 			self.stop()
+			return False
+
+	def _requestStop(self):
+		"""stop() if the run is active and its ending not yet fixed; True if it was."""
+		with self._outcomeLock:
+			if ((not self.isThreadActive) or self._outcomeFixed):
+				return False
+			self.stop()
+			return True
 
 	def stop(self):
 		"""Stop calibration thread and clean up resources.
@@ -544,9 +657,10 @@ class _Calibrate():
 				self.camObject.logger.log(f'Stopping calibrate {self.idName} thread.', severity=olab_utils.SEVERITY_INFO)
 
 				self.isThreadActive = False
+				self._stopEvent.set()
 				# Retain a terminal calibration result for callers/UI status.  Ordinary
 				# in-progress samples are still discarded when the user stops early.
-				if not (self.deque and isinstance(self.deque[-1], dict) and self.deque[-1].get('state') in {'success', 'timeout', 'stopped'}):
+				if not (self.deque and isinstance(self.deque[-1], dict) and self.deque[-1].get('state') in _CALIB_TERMINAL_STATES):
 					self.deque.clear()
 			else:
 				self.camObject.logger.log(f'In stop, calibrate {self.idName} name is not defined', severity=olab_utils.SEVERITY_ERROR)

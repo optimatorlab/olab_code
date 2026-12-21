@@ -3,6 +3,41 @@
 All notable changes to `olab-camera` are documented here. Format loosely
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.0] - 2026-12-20
+
+Details in `docs/usage_guide.md`.
+
+### Added
+
+- `getFrameAndMeta()` on every camera class (moved from `CameraOpenMV`, keys
+  unchanged) with new `sensor_time`/`time_source` keys; `getFrameCopyAndMeta()`.
+- `CameraPi2` reads frames with `capture_request()`: image and libcamera
+  `SensorTimestamp` from the same request, released immediately.
+- ArUco results carry `frame_meta`.
+- `CameraPi2` `sensorMode` (constructor, `start()`, `changeResolutionFramerate()`)
+  and `getSensorInfo()` (`None` on other classes).
+- Calibration callback kwargs `rms`, `images_used`, `images_collected`,
+  `coverage`, `sensor_model`, `sensor_mode`, `reason`, passed only to callbacks
+  that accept them. Outlier views are dropped and the camera recalibrated once.
+- `addCalibrate(progressFunction=...)`: called at start and after each capture
+  attempt with `count`, `num_images`, `board_found`, `seconds_until_timeout`,
+  `state` (only the kwargs the callback accepts).
+- `Camera.stopCalibrate(idName='default')`; returns `True` if the stop was
+  accepted (the run then ends `'stopped'`), `False` if none was running.
+- `addCalibrate()` returns `True` when the run starts, `False` when refused
+  (one already running) or it fails to start (previously always `None`).
+
+### Fixed
+
+- Stopping only the calibration was reported as `'timeout'`; now `'stopped'`
+  (plus new `'camera_off'`/`'error'`). Callback exceptions are logged.
+- Stopping a calibration waited out the rest of `secBetweenImages` (default
+  3 s); the wait between images now ends as soon as the run is stopped.
+- `colorOption='gray'` used `COLOR_RGB2GRAY` on BGR frames; now `COLOR_BGR2GRAY`
+  (affects ArUco, calibration, and `takePhotoLocal`/`recordVideoLocal` gray output).
+- `addAruco()`/`addCalibrate()` docstrings (no undistortion; timeout counts from
+  the last accepted image).
+
 ## [0.1.1] - 2026-10-27
 
 ### Fixed

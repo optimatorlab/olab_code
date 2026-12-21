@@ -222,6 +222,13 @@ class Camera():
 		# doesn't update it (currently only CameraUSB does).
 		self._lastFrameTime = None
 
+		# Meta of the frame in frameDeque; both change together under self.condition.
+		self._frameSeq = 0
+		self._latestFrameMeta = {
+			'host_receipt_time': None, 'host_receipt_wall_time': None, 'sequence': None,
+			'sensor_time': None, 'time_source': None,
+		}
+
 		self.camOn = False		# FIXME -- Group the flags together
 
 		self.numStreams      = 0
@@ -263,6 +270,7 @@ class Camera():
 		self.barcode     = {}
 		self.qr          = {}
 		self.calibrate   = {}
+		self._calibrateLock = threading.Lock()		# addCalibrate()'s check-and-start
 		self.timelapse   = {}
 		self.facedetect  = {}
 		self.ultralytics = {}
@@ -413,6 +421,51 @@ class Camera():
 		with self.condition:
 			self.condition.notify_all()
 
+	def _resetFrameSequence(self):
+		"""Called by each subclass's start(): the next frame gets `sequence` 1. The
+		previous frame and its meta stay readable until then, so features that keep
+		running across a restart don't hit an empty frameDeque."""
+		with self.condition:
+			self._frameSeq = 0
+
+	def _appendFrameWithMeta(self, frame, sensor_time=None, host_receipt_time=None, host_receipt_wall_time=None):
+		"""Publish a frame and its meta together and notify waiters. Every capture
+		path uses this. `sensor_time` is exposure start on the time.monotonic()
+		clock (None if unknown); receipt times default to now."""
+		if host_receipt_time is None:
+			host_receipt_time = time.monotonic()
+		if host_receipt_wall_time is None:
+			host_receipt_wall_time = time.time()
+		with self.condition:
+			self._frameSeq += 1
+			self.frameDeque.append(frame)
+			self._latestFrameMeta = {
+				'host_receipt_time': host_receipt_time,
+				'host_receipt_wall_time': host_receipt_wall_time,
+				'sequence': self._frameSeq,
+				'sensor_time': sensor_time,
+				'time_source': 'host' if sensor_time is None else 'sensor',
+			}
+			self.condition.notify_all()
+
+	def getFrameAndMeta(self):
+		"""Return `(frame, meta)` for the same frame, atomically (see docs/usage_guide.md).
+
+		`frame` is a reference, as from getFrame(). Raises IndexError before the
+		first frame.
+		"""
+		with self.condition:
+			return self.frameDeque[0], dict(self._latestFrameMeta)
+
+	def getFrameCopyAndMeta(self, colorOption=None, resOption=None):
+		"""getFrameCopy() plus the getFrameAndMeta() meta of that same frame."""
+		(frame, meta) = self.getFrameAndMeta()
+		return (self._transformFrameCopy(frame, colorOption, resOption), meta)
+
+	def getSensorInfo(self):
+		"""Sensor model and running sensor mode; None except on CameraPi2."""
+		return None
+
 	def addAruco(self, idName=None, res_rows=None, res_cols=None, fps_target=5, calcRotations=True, postFunction=None, postFunctionArgs=None, configOverrides=None, ids_of_interest=None, decorate=True):
 		"""Start ArUco marker detection in a separate thread.
 
@@ -442,8 +495,10 @@ class Camera():
 
 		Notes:
 			- Prevents starting multiple instances with the same idName.
-			- Detection results include marker corners, IDs, centers, and optionally rotations.
-			- Uses camera intrinsics for undistortion if available.
+			- Detection results include marker corners, IDs, centers, rotations, and
+			  `frame_meta` (the getFrameAndMeta() meta of the frame used).
+			- Detection does not undistort; intrinsics are only used by the pose
+			  functions you call (e.g. olab_utils.findTagPose()).
 			- To get distance/3D pose (not just the in-plane `rotations` angle), call
 			  olab_utils.findTagPose() from your own postFunction with your own known
 			  marker size -- see docs/usage_guide.md's ArUco section for a full example.
@@ -648,7 +703,7 @@ class Camera():
 			self.logger.log(f'Error in addBarcode: {e}.', severity=olab_utils.SEVERITY_ERROR)
 
 
-	def addCalibrate(self, res_rows=None, res_cols=None, secBetweenImages=3, numImages=25, timeoutSec=20, pattern_size=(6,8), square_size=0.0254, postFunction=None):
+	def addCalibrate(self, res_rows=None, res_cols=None, secBetweenImages=3, numImages=25, timeoutSec=20, pattern_size=(6,8), square_size=0.0254, postFunction=None, progressFunction=None):
 		"""Start camera calibration process using a checkerboard pattern.
 
 		Creates and starts a _Calibrate instance that captures multiple images of a
@@ -659,36 +714,76 @@ class Camera():
 			res_cols (int, optional): Calibration resolution width. Defaults to camera's res_cols.
 			secBetweenImages (int): Seconds to wait between capturing calibration images. Default 3.
 			numImages (int): Number of checkerboard images to capture for calibration. Default 25.
-			timeoutSec (int): Maximum seconds to wait for calibration completion. Default 20.
+			timeoutSec (int): Seconds without a new accepted board image (from the last
+				accepted one) before the run ends as 'timeout'; not a whole-run limit.
+				Default 20.
 			pattern_size (tuple): Checkerboard interior corners (columns, rows). Default (6,8).
 			square_size (float): Physical size of checkerboard squares in meters. Default 0.0254
 				(1 inch).
-			postFunction (callable, optional): Callback function executed after calibration
-				completes with results.
+			postFunction (callable, optional): Called once when the run ends, with
+				keyword arguments `success`, `res`, `mtx`, `dist`, `total_error`,
+				`mean_error` (as in 0.1.x) plus `rms`, `images_used`,
+				`images_collected`, `coverage`, `sensor_model`, `sensor_mode` and
+				`reason` -- the newer ones only if the callback accepts them. See
+				the Calibration section of docs/usage_guide.md.
+			progressFunction (callable, optional): Called once at start and once after
+				each capture attempt, with keyword arguments `count` (boards accepted
+				so far), `num_images`, `board_found` (this attempt), `seconds_until_timeout`
+				and `state` ('running') -- only those the callback accepts. It runs on
+				the calibration thread, so it must return quickly; exceptions are logged.
+
+		Returns:
+			bool: True if the calibration started, False if it was refused (one is
+			already running) or failed to start.
 
 		Notes:
 			- Only one calibration instance ('default') can run at a time.
+			- stopCalibrate() ends a run early (reason 'stopped').
 			- Checkerboard must be held steady and fully visible in each captured frame.
-			- Results include camera matrix, distortion coefficients, and reprojection error.
+			- The result is not applied to the camera; call setIntrinsics() to use it.
 		"""
 		# Start an openCV camera calibration thread
 		try:
 			# self.calibrate is a dictionary.  We'll limit ourselves to just 1 calibration thread, though.
 			idName = 'default'
 
-			if (idName in self.calibrate):
-				if (getattr(self.calibrate[idName], 'isThreadActive', False)):
-					self.logger.log(f'A calibrate thread for {idName} is already running.', severity=olab_utils.SEVERITY_ERROR)
-					return
-
 			res_rows  = self.defaultFromNone(res_rows,  self.res_rows,   int)
 			res_cols  = self.defaultFromNone(res_cols,  self.res_cols,   int)
 
-			self.calibrate[idName] = _Calibrate(self, idName, res_rows, res_cols, secBetweenImages, numImages, timeoutSec, pattern_size, square_size, postFunction)
-			self.calibrate[idName].start()
+			# Locked so concurrent callers can't both pass the check and both start a thread.
+			with self._calibrateLock:
+				if (idName in self.calibrate):
+					if (getattr(self.calibrate[idName], 'isThreadActive', False)):
+						self.logger.log(f'A calibrate thread for {idName} is already running.', severity=olab_utils.SEVERITY_ERROR)
+						return False
+
+				self.calibrate[idName] = _Calibrate(self, idName, res_rows, res_cols, secBetweenImages, numImages, timeoutSec, pattern_size, square_size, postFunction, progressFunction)
+				return self.calibrate[idName].start()
 
 		except Exception as e:
 			self.logger.log(f'Error in addCalibrate: {e}.', severity=olab_utils.SEVERITY_ERROR)
+			return False
+
+
+	def stopCalibrate(self, idName='default'):
+		"""Stop a running calibration started by addCalibrate().
+
+		When this returns True the run ends with reason 'stopped' ('camera_off'
+		if the camera is off), success False and partial images discarded, even
+		if it had just collected its last image or reached its timeout; its
+		postFunction is still called, on the calibration thread.
+
+		Args:
+			idName (str): Calibration instance to stop. Default 'default'.
+
+		Returns:
+			bool: True if the stop was accepted, False if no calibration was
+			running or the run had already settled how it ends.
+		"""
+		feature = self.calibrate.get(idName)
+		if (feature is None):
+			return False
+		return feature._requestStop()
 
 
 	def addFaceDetect(self, res_rows=None, res_cols=None, fps_target=5, postFunction=None, postFunctionArgs={}, color=(0,255,255), conf_threshold=0.7, model_name='face_detection_yunet_2023mar.onnx', device='cpu', modelPath=None, decorate=True, drawLandmarks=True):
@@ -1278,8 +1373,10 @@ class Camera():
 
 
 	def _frameCopyGray(self, frame):
-		# FIXME -- cv2.COLOR_BGR2GRAY?  Do we have RGB or BGR?
-		return cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY);
+		# Color frames in frameDeque are BGR in every subclass (picamera2's
+		# "RGB888" is BGR byte order). Exception, not handled here: CameraGazebo
+		# L_INT8 mono frames are 2-D, which cvtColor rejects.
+		return cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
 
 
 	def getFrameCopyNext(self, colorOption=None, resOption=None, timeout=1):
@@ -1322,19 +1419,22 @@ class Camera():
 			- Resizing uses cv2.resize with default interpolation.
 		"""
 		# FIXME Need to do some error checking (can't copy `None`) and apply options.
+		return self._transformFrameCopy(self.frameDeque[0], colorOption, resOption)
 
+	def _transformFrameCopy(self, frame, colorOption=None, resOption=None):
+		"""Return a copy of `frame` with getFrameCopy()'s options applied."""
 		if colorOption == resOption == None:
-			# Just return a copy of the current frame
-			return self._frameCopy(self.frameDeque[0])
+			# Just return a copy of the frame
+			return self._frameCopy(frame)
 
 		img = None
 		if (colorOption == 'gray'):
-			img = self._frameCopyGray(self.frameDeque[0])
+			img = self._frameCopyGray(frame)
 
 		if (resOption is not None):
 			# resize creates a copy
 			if (img is None):
-				img = cv2.resize(self.frameDeque[0], resOption)
+				img = cv2.resize(frame, resOption)
 			else:
 				img = cv2.resize(img, resOption)
 

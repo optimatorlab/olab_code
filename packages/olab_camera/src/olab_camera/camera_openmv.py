@@ -51,10 +51,11 @@ class CameraOpenMV(Camera):
 		  raised mid-loop.
 		- self.frameDeque holds BGR numpy.ndarray frames only, exactly like
 		  every other Camera subclass -- no metadata is embedded in it.
-		- self._latestFrameMeta / getFrameAndMeta() carry host receipt time
-		  (monotonic + wall clock) and a host-assigned sequence number --
-		  never a sensor-exposure timestamp, since host receipt time is all
-		  that's available at this integration layer.
+		- getFrameAndMeta() (shared Camera base-class code) carries host
+		  receipt time (monotonic + wall clock) and a host-assigned sequence
+		  number. `sensor_time` is always None and `time_source` 'host':
+		  host receipt time is all that's available at this integration
+		  layer.
 
 	Attributes:
 		devicePort (str): OpenMV serial device path. Distinct from the
@@ -134,7 +135,6 @@ class CameraOpenMV(Camera):
 		self._capture_running  = False
 		self._stopping         = False
 		self._captureThreadDone = threading.Event()
-		self._frameSeq         = 0
 		self._eventCallbacks   = []
 		self._eventRecorderOutputDir = None
 		self._eventDispatcher  = None
@@ -145,10 +145,6 @@ class CameraOpenMV(Camera):
 			'callback_drops': 0, 'preview_drops': 0, 'callback_errors': 0,
 			'recorder_drops': 0, 'recorder_errors': 0}
 		self.latestMovementRecord = None
-
-		self._latestFrameMeta = {
-			'host_receipt_time': None, 'host_receipt_wall_time': None, 'sequence': None,
-		}
 
 
 	def _isRawEventsProfile(self):
@@ -301,7 +297,7 @@ class CameraOpenMV(Camera):
 			else:
 				self._startRawWorkers()
 
-			self._frameSeq = 0
+			self._resetFrameSequence()
 			self.camOn = True
 			self._startCaptureThread()
 
@@ -341,15 +337,7 @@ class CameraOpenMV(Camera):
 
 	def _publishFrame(self, bgr):
 		"""Publish one BGR frame through the shared Camera frame contract."""
-		self._frameSeq += 1
-		with self.condition:
-			self.frameDeque.append(bgr)
-			self._latestFrameMeta = {
-				'host_receipt_time': time.monotonic(),
-				'host_receipt_wall_time': time.time(),
-				'sequence': self._frameSeq,
-			}
-			self.condition.notify_all()
+		self._appendFrameWithMeta(bgr)
 		self._lastFrameTime = time.time()
 		self.calcFramerate(self.fps['capture'], 'capture')
 
@@ -751,23 +739,3 @@ class CameraOpenMV(Camera):
 			zoomLevel (float): Zoom level where 1.0 = no zoom, 2.0 = 2x zoom, etc.
 		"""
 		self._changeZoom(zoomLevel)
-
-
-	def getFrameAndMeta(self):
-		"""Return the current frame and its metadata together, atomically.
-
-		Returns:
-			tuple[numpy.ndarray, dict]: `(frame, meta)`, where `meta` is
-			`{'host_receipt_time': float, 'host_receipt_wall_time': float,
-			'sequence': int}` -- host receipt time, never a sensor-exposure
-			timestamp.
-
-		Warning:
-			This is the *only* accessor that guarantees a matched pair.
-			Calling `getFrame()` and separately inspecting metadata does
-			not, since the capture thread can replace the single-slot
-			frameDeque between the two calls. Raises IndexError if no frame
-			has arrived yet, same as the base class's getFrame().
-		"""
-		with self.condition:
-			return self.frameDeque[0], dict(self._latestFrameMeta)
