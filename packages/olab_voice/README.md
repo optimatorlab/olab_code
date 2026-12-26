@@ -140,6 +140,10 @@ olab-voice-synthesize "107 is listening" out.wav
 Both commands run inference locally and default to the project-local model
 paths prepared by `olab-voice-download-models`; override with `--model`.
 
+`olab-voice-transcribe` (and the Python `transcribe_file()` helper behind it)
+is Faster-Whisper only. See [STT engines](docs/user_guide.md#stt-engines) for
+the engine overview and the full option table.
+
 ## Relationship to OFM and realtime_transcription
 
 OFM integration uses NATS adapters and preserves the legacy `gcs.audio.*`
