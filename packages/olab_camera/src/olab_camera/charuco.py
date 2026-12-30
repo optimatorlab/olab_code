@@ -9,10 +9,9 @@ import os
 
 import cv2
 import numpy as np
-from PIL import Image
 
 _INCH_M = 0.0254
-_TEXT_BAND_M = 0.012			# extra bottom strip (below the margin) holding the config text
+_TEXT_BAND_M = 0.012			# strip directly under the board holding the config text; the bottom margin lies below it
 _SAVE_EXTENSIONS = ('.png', '.tif', '.tiff', '.bmp')		# lossless only
 
 
@@ -56,16 +55,17 @@ def generateCharucoBoard(squares, square_length, marker_length, dictionary='DICT
 						 legacy_pattern=False, dpi=300, margin=0.01, outputFile=None):
 	"""Render a printable ChArUco board; returns `(img, dpi_effective)`.
 
-	`img` is a grayscale uint8 array: the board, a white `margin` (metres) on every side, and
-	below it a text strip with the board configuration. `square_length` and `marker_length`
+	`img` is a grayscale uint8 array: the board with a white `margin` (metres) on every side;
+	the board configuration is written in a 12 mm strip directly under the board, above the
+	bottom margin. `square_length` and `marker_length`
 	are the physical sizes on the printed page, as the same numbers you pass to
 	`addCalibrate(board='charuco', ...)`; `legacy_pattern` must match too.
 
 	Sizes describe the WHOLE saved file as a print tool scales it, so `dpi` never changes the
 	stated square size: each square is round(square_length / 0.0254 * dpi) pixels, and the
-	file's DPI is then set to `dpi_effective` (within a fraction of a percent of `dpi`) so that
+	file's DPI is then set to `dpi_effective` (up to about 1% from `dpi`; most for small squares at low dpi) so that
 	pixels / dpi_effective is exactly square_length per square. The whole file is
-	cols*square_length + 2*margin wide and rows*square_length + 2*margin + 0.012 m tall.
+	cols*square_length + 2*margin wide and rows*square_length + 2*margin + 0.012 m tall (the text strip).
 	Print at actual size / 100% (no "fit to page") and check a square with a ruler.
 
 	outputFile -- optional path ending in .png/.tif/.tiff/.bmp (lossless), saved with
@@ -112,5 +112,6 @@ def generateCharucoBoard(squares, square_length, marker_length, dictionary='DICT
 	cv2.putText(canvas, text, (marginPx, y), font, scale, 0, thickness, cv2.LINE_AA)
 
 	if (outputFile is not None):
+		from PIL import Image		# lazy: Pillow arrives via olab-utils, not olab-camera's own dependencies
 		Image.fromarray(canvas).save(str(outputFile), dpi=(dpiEff, dpiEff))
 	return (canvas, dpiEff)

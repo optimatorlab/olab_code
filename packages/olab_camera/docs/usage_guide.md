@@ -822,21 +822,21 @@ camera.addCalibrate(board='charuco', squares=(7, 9), square_length=0.025,
   made by OpenCV before 4.6.0 (or by a tool that copied it). It defaults to
   `False` (current OpenCV, and what `generateCharucoBoard()` makes). With the
   wrong value the board is not detected or the corners are mislabelled.
-- A frame is accepted with at least 6 ChArUco corners; `numImages` counts
+- A frame is accepted with at least 6 ChArUco corners spanning more than one board row and column (a single row of corners cannot calibrate); `numImages` counts
   accepted frames, as for checkerboards.
 - The overlay shows detected markers and corners.
 
 **Make a board to print:** `olab_camera.generateCharucoBoard(squares,
 square_length, marker_length, dictionary, legacy_pattern, dpi=300, margin=0.01,
 outputFile='board.png')` returns `(img, dpi_effective)` and saves a lossless
-file with the configuration written below the board
+file with the configuration written just under the board
 (see `examples/generate_charuco_board.py`).
 
 - The sizes describe the whole file as a print tool scales it: a square is
   exactly `square_length` at the file's DPI, and the file is
   `cols*square_length + 2*margin` wide. `dpi` does not change the stated sizes;
   squares are a whole number of pixels, so the file's DPI metadata is
-  `dpi_effective` (within a fraction of a percent of `dpi`).
+  `dpi_effective` (up to about 1% from `dpi`, most for small squares at low `dpi`; the squares themselves stay exact at that DPI).
 - **Print at actual size / 100%**, with "fit to page" off, then measure a
   printed square with a ruler. If it is off, pass the measured
   `square_length` (and `marker_length` scaled by the same factor) to

@@ -116,12 +116,34 @@ def test_charuco_run_recovers_intrinsics_from_partial_distorted_views(charuco_fr
 
 
 def test_charuco_frame_with_fewer_than_six_corners_is_not_accepted(charuco_frames):
-    # Only the board's top-left corner region is visible: a handful of corners at most.
+    # Crop of the first frame that still yields a few corners (4), but fewer than 6.
     img = np.full((H, W, 3), 150, np.uint8)
-    img[:60, :80] = charuco_frames[0][:60, :80]
+    img[:195, :325] = charuco_frames[0][:195, :325]
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    (_, ids, _, _) = cv2.aruco.CharucoDetector(_charucoBoard(**BOARD)).detectBoard(gray)
+    assert ids is not None and 0 < len(ids) < 6
     cam = _FrameFeedCamera([img])
     got = _run_charuco(cam, numImages=1, timeoutSec=0.3)
     assert got['reason'] == 'timeout' and got['images_collected'] == 0
+
+
+def test_collinear_strip_frame_is_not_accepted_and_does_not_break_the_run(charuco_frames):
+    # A vertical strip of the first frame: 7 corners, all in one board column, so collinear.
+    strip = np.full((H, W, 3), 150, np.uint8)
+    strip[:, 370:540] = charuco_frames[0][:, 370:540]
+    gray = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY)
+    (_, ids, _, _) = cv2.aruco.CharucoDetector(_charucoBoard(**BOARD)).detectBoard(gray)
+    inner = BOARD['squares'][0] - 1
+    assert len(ids) >= 6 and len(set((ids.ravel() % inner).tolist())) == 1
+
+    # Fed after the good frames, the strip is skipped: the run times out waiting for one more.
+    got = _run_charuco(_FrameFeedCamera(charuco_frames + [strip]), numImages=len(POSES) + 1, timeoutSec=1.0)
+    assert got['reason'] == 'timeout' and got['images_collected'] == len(POSES)
+
+    # Fed first, it is skipped and the run still completes with the good frames.
+    got = _run_charuco(_FrameFeedCamera([strip] + charuco_frames))
+    assert got['reason'] == 'completed' and got['success'] is True
+    assert got['images_collected'] == len(POSES)
 
 
 def test_decorate_draws_markers_and_corners_scaled_to_the_display_image(charuco_frames, capsys):

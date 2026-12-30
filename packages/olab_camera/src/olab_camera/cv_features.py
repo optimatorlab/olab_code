@@ -390,7 +390,8 @@ class _Calibrate():
 			charuco (dict, optional): ChArUco board definition -- keys `squares`,
 				`square_length`, `marker_length`, `dictionary`, `legacy_pattern` (see
 				charuco._charucoBoard). None means a checkerboard (`pattern_size`,
-				`square_size`). A ChArUco frame counts as accepted with 6+ corners.
+				`square_size`). A ChArUco frame counts as accepted with 6+ corners spanning
+				more than one board row and column.
 		"""
 		try:
 			self.camObject = camObject  # This is the parent!
@@ -524,6 +525,12 @@ class _Calibrate():
 					# Partial views are fine: each corner is identified by its markers.
 					(chCorners, chIds, mkCorners, mkIds) = charucoDetector.detectBoard(gray)
 					ret = (chIds is not None) and (len(chIds) >= _CHARUCO_MIN_CORNERS)
+					if ret:
+						# Corner ids run row-major over the (cols-1) x (rows-1) inner corners. Corners
+						# in a single board row or column are collinear and make calibrateCamera fail.
+						inner = self.charuco['squares'][0] - 1
+						ids = np.asarray(chIds).ravel()
+						ret = (len(set((ids // inner).tolist())) > 1) and (len(set((ids % inner).tolist())) > 1)
 					if ret:
 						(objPts, imgPts) = charucoDetector.getBoard().matchImagePoints(chCorners, chIds)
 						objpoints.append(objPts)
