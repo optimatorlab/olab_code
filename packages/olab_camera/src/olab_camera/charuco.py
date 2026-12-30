@@ -76,13 +76,15 @@ def generateCharucoBoard(squares, square_length, marker_length, dictionary='DICT
 	"""
 	board = _charucoBoard(squares, square_length, marker_length, dictionary, legacy_pattern)
 	(cols, rows) = (int(squares[0]), int(squares[1]))
-	if (not isinstance(dpi, (int, float))) or isinstance(dpi, bool) or (not math.isfinite(dpi)) or (dpi <= 0):
+	if (not isinstance(dpi, numbers.Real)) or isinstance(dpi, (bool, np.bool_)) or (not math.isfinite(dpi)) or (dpi <= 0):
 		raise ValueError(f'dpi must be a positive number, got {dpi!r}')
-	if (not isinstance(margin, (int, float))) or isinstance(margin, bool) or (not math.isfinite(margin)) or (margin < 0):
+	if (not isinstance(margin, numbers.Real)) or isinstance(margin, (bool, np.bool_)) or (not math.isfinite(margin)) or (margin < 0):
 		raise ValueError(f'margin must be a non-negative number of metres, got {margin!r}')
 	if (outputFile is not None) and (os.path.splitext(str(outputFile))[1].lower() not in _SAVE_EXTENSIONS):
 		raise ValueError(f'outputFile must end in one of {_SAVE_EXTENSIONS} (lossless), got {outputFile!r}')
 
+	# Plain Python floats: NumPy scalars would reach Pillow's DPI metadata (TIFF rejects np.float32).
+	(square_length, marker_length, dpi, margin) = (float(square_length), float(marker_length), float(dpi), float(margin))
 	squareIn = square_length / _INCH_M
 	squarePx = round(squareIn * dpi)
 	dpiEff = squarePx / squareIn
