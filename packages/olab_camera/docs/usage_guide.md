@@ -1158,6 +1158,62 @@ camera.addQR(idName='default',
 
 ---
 
+### Data Matrix Tags
+
+Data Matrix is a compact 2D code (small labels, inventory bins) with a solid
+L-shaped finder along two sides. `addDataMatrix()` works like `addQR()`: it
+reports each symbol's text and corners, and you get pose from the corners with
+`olab_utils.findTagPoses()`. Decoding uses zxing-cpp; OpenCV and pyzbar cannot
+read Data Matrix.
+
+**Install:** `pip install "olab-camera[datamatrix]"`. zxing-cpp has no wheel for
+Python 3.10, so this needs **Python 3.11+**; on 3.10 the extra installs nothing and
+`addDataMatrix()` / `generateDataMatrix()` say so.
+
+```python
+def dm_post(argsDict):
+    d = camera.datamatrix[argsDict['idName']].deque[0]    # {'data', 'corners', 'color'}
+    res = f'{camera.res_cols}x{camera.res_rows}'
+    poses = olab_utils.findTagPoses(d['corners'], d['data'], 0.05,      # printed symbol side, metres
+                                    camera.intrinsics[res]['matrix'], camera.intrinsics[res]['dist'])
+    for pose in poses:
+        print(pose['id'], pose['tvec'].ravel(), pose['rvec'].ravel())
+
+camera.addDataMatrix(idName='bins', fps_target=5, postFunction=dm_post)   # also: ids_of_interest, decorate, color
+camera.datamatrix['bins'].stop()
+```
+
+- Corners are `[top-left, top-right, bottom-right, bottom-left]` of the *symbol's own
+  frame*; bottom-left is the L finder's corner, and the order turns with the tag. That
+  is what makes yaw track the physical tag (tests check this at several rotations).
+- Pose needs the side of the printed **black symbol** (outer edge of its modules), not
+  the label or the quiet zone. Measure it with a ruler after printing.
+- Calibrate the camera first (same as QR/ArUco).
+
+**Make a tag to print:** `olab_camera.generateDataMatrix(payload, size, dpi=300,
+quiet_zone_modules=2, outputFile='tag.png')` returns `(img, dpi_effective)`
+(see `examples/generate_data_matrix.py`).
+
+- `size` (metres) is the side of the **whole saved file**, quiet zone included, as a print
+  tool scales it. Modules are a whole number of pixels, so the file's DPI is set to
+  `dpi_effective` (slightly off `dpi`) to make the size exact. Print at actual size / 100%
+  (no "fit to page"). The black symbol is smaller: `size * n / (n + 2 * quiet_zone_modules)` for
+  an n x n symbol (the example prints the measured value).
+- **Square symbols only.** The generator asks zxing-cpp for a square symbol (longer payloads
+  would otherwise become rectangles, e.g. 12x26 for `BIN-A03-SHELF-07`) and raises
+  `ValueError` for a payload it cannot make square. `addDataMatrix()` would still report a
+  rectangular symbol's corners, but `findTagPoses()` assumes a square, so its pose would be
+  wrong: use generated (or other square) tags.
+- Rectangular symbols, the playground UI, and printing/reading on real hardware are
+  not covered.
+
+**UNVERIFIED:** everything above is tested only on synthetic renders (rotation, tilt,
+round trip). Not yet checked on a real camera, a real print (size, contrast, glare), or a
+drone.
+
+
+---
+
 ### Face Detection
 
 `addFaceDetect()` uses OpenCV's built-in YuNet DNN model (`cv2.FaceDetectorYN`)

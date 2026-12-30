@@ -42,7 +42,7 @@ def _wait_until(predicate, timeout=5.0):
     return False
 
 
-_STORES = ('aruco', 'qr', 'barcode', 'calibrate', 'facedetect', 'roi', 'timelapse', 'ultralytics')
+_STORES = ('aruco', 'qr', 'datamatrix', 'barcode', 'calibrate', 'facedetect', 'roi', 'timelapse', 'ultralytics')
 
 
 @pytest.fixture
@@ -56,6 +56,8 @@ def cam(monkeypatch):
     pyzbar_module = types.ModuleType('pyzbar')
     pyzbar_module.pyzbar = types.SimpleNamespace(decode=lambda img: [])
     monkeypatch.setitem(sys.modules, 'pyzbar', pyzbar_module)
+    zxing_module = types.ModuleType('zxingcpp')
+    monkeypatch.setitem(sys.modules, 'zxingcpp', zxing_module)
     ultralytics_module = types.ModuleType('ultralytics')
     ultralytics_module.YOLO = lambda model_name: object()
     monkeypatch.setitem(sys.modules, 'ultralytics', ultralytics_module)
@@ -84,6 +86,7 @@ def _freeze_threads(monkeypatch):
 _CASES = [
     ('addAruco',       'aruco',       {'idName': 'DICT_4X4_50'}, 'DICT_4X4_50'),
     ('addQR',          'qr',          {'idName': 'q'}, 'q'),
+    ('addDataMatrix',  'datamatrix',  {'idName': 'd'}, 'd'),
     ('addBarcode',     'barcode',     {}, 'default'),
     ('addCalibrate',   'calibrate',   {}, 'default'),
     ('addFaceDetect',  'facedetect',  {}, 'default'),

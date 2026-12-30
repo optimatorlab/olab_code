@@ -977,6 +977,9 @@ class _QRCode():
 		start(): Launches QR detection thread.
 		stop(): Terminates detection thread and cleans up resources.
 	"""
+	_STORE = 'qr'				# name of the Camera dict holding instances of this class
+	_LABEL = 'QRCode'			# used in log messages
+
 	def __init__(self, camObject, idName, decoder, ids_of_interest,
 				 res_rows, res_cols, fps_target, postFunction, postFunctionArgs, color, decorate=True):
 		# Set first, unconditionally, so that even if construction fails
@@ -993,14 +996,7 @@ class _QRCode():
 			self.decorationID = None
 
 			self.decoder = decoder
-			if (self.decoder == 'cv2'):
-				self._qrDetector = cv2.QRCodeDetector()
-			elif (self.decoder == 'pyzbar'):
-				# https://pypi.org/project/pyzbar/
-				from pyzbar import pyzbar
-				self.pyzbar = pyzbar
-			else:
-				raise ValueError(f"Unknown QR decoder '{decoder}'; expected 'cv2' or 'pyzbar'")
+			self._setupDecoder(decoder)
 
 			self.ids_of_interest = ids_of_interest
 
@@ -1030,7 +1026,25 @@ class _QRCode():
 			self.deque.append({'data': [], 'corners': [], 'color': self.color})
 
 		except Exception as e:
-			self.camObject.logger.log(f'Error in QRCode init: {e}.', severity=olab_utils.SEVERITY_ERROR)
+			self.camObject.logger.log(f'Error in {self._LABEL} init: {e}.', severity=olab_utils.SEVERITY_ERROR)
+
+
+	def _setupDecoder(self, decoder):
+		if (decoder == 'cv2'):
+			self._qrDetector = cv2.QRCodeDetector()
+		elif (decoder == 'pyzbar'):
+			# https://pypi.org/project/pyzbar/
+			from pyzbar import pyzbar
+			self.pyzbar = pyzbar
+		else:
+			raise ValueError(f"Unknown QR decoder '{decoder}'; expected 'cv2' or 'pyzbar'")
+
+
+	def _decode(self, img):
+		'''Returns a list of (payload, corners_4x2) tuples.'''
+		if (self.decoder == 'cv2'):
+			return self._decodeCv2(img)
+		return self._decodePyzbar(img)
 
 
 	def _decorate(self, img, **kwargs):
@@ -1116,10 +1130,7 @@ class _QRCode():
 
 				img = self.camObject.getFrameCopy(resOption=resOption)
 
-				if (self.decoder == 'cv2'):
-					rawDetections = self._decodeCv2(img)
-				else:
-					rawDetections = self._decodePyzbar(img)
+				rawDetections = self._decode(img)
 
 				data, corners = [], []
 				for (payload, cornerArr) in rawDetections:
@@ -1141,12 +1152,12 @@ class _QRCode():
 				self.camObject.reachback_pubCamStatus()
 			except Exception as e:
 				self.stop()
-				self.camObject.logger.log(f'Error in QRCode {self.idName} thread: {e}', severity=olab_utils.SEVERITY_ERROR)
+				self.camObject.logger.log(f'Error in {self._LABEL} {self.idName} thread: {e}', severity=olab_utils.SEVERITY_ERROR)
 				break
 
 			if (not self.isThreadActive):
 				self.stop()
-				self.camObject.logger.log(f'Stopping QRCode {self.idName} thread.', severity=olab_utils.SEVERITY_INFO)
+				self.camObject.logger.log(f'Stopping {self._LABEL} {self.idName} thread.', severity=olab_utils.SEVERITY_INFO)
 				break
 
 			# Simplified version of rospy.sleep
@@ -1171,7 +1182,7 @@ class _QRCode():
 				self.decorationID = int(time.time()*1000)
 				self.camObject.dec['dequeAdd'].append({'function': self._decorate, 'idName': self.idName, 'decorationID': self.decorationID})
 
-			self.camObject.logger.log(f'Starting QRCode {self.idName} thread at {self.fps_target} fps (decoder={self.decoder})', severity=olab_utils.SEVERITY_INFO)
+			self.camObject.logger.log(f'Starting {self._LABEL} {self.idName} thread at {self.fps_target} fps (decoder={self.decoder})', severity=olab_utils.SEVERITY_INFO)
 
 			qrThread = threading.Thread(target=self._thread_QRCode, args=())
 			qrThread.daemon = True    # Allows your main script to exit, shutting down this thread, too.
@@ -1181,7 +1192,7 @@ class _QRCode():
 			qrThread.start()
 
 		except Exception as e:
-			self.camObject.logger.log(f'Error in QRCode start: {e}.', severity=olab_utils.SEVERITY_ERROR)
+			self.camObject.logger.log(f'Error in {self._LABEL} start: {e}.', severity=olab_utils.SEVERITY_ERROR)
 			# Don't leave a stuck-active flag or a stray overlay from a failed start().
 			self.isThreadActive = False
 			self.stop()
@@ -1194,21 +1205,60 @@ class _QRCode():
 		and clears the detection deque. Safe to call multiple times.
 		"""
 		try:
-			if (self.idName in self.camObject.qr):
+			if (self.idName in getattr(self.camObject, self._STORE)):
 				self.camObject.dec['dequeRemove'].append(self.decorationID)
 
-				self.camObject.logger.log(f'Stopping QRCode {self.idName} thread.', severity=olab_utils.SEVERITY_INFO)
+				self.camObject.logger.log(f'Stopping {self._LABEL} {self.idName} thread.', severity=olab_utils.SEVERITY_INFO)
 
 				self.isThreadActive = False
 				self.deque.clear()
 			else:
-				self.camObject.logger.log(f'In stop, QRCode {self.idName} name is not defined', severity=olab_utils.SEVERITY_ERROR)
+				self.camObject.logger.log(f'In stop, {self._LABEL} {self.idName} name is not defined', severity=olab_utils.SEVERITY_ERROR)
 		except Exception as e:
-			self.camObject.logger.log(f'Error in QRCode stop: {e}.', severity=olab_utils.SEVERITY_ERROR)
+			self.camObject.logger.log(f'Error in {self._LABEL} stop: {e}.', severity=olab_utils.SEVERITY_ERROR)
 
 
 	def edit(self, fps_target=None, res_rows=None, res_cols=None):
-		self.camObject.logger.log('Sorry, QRCode editing is not supported.', severity=olab_utils.SEVERITY_WARNING)
+		self.camObject.logger.log(f'Sorry, {self._LABEL} editing is not supported.', severity=olab_utils.SEVERITY_WARNING)
+
+
+class _DataMatrix(_QRCode):
+	"""Internal Data Matrix detection feature class, decoding with zxing-cpp.
+
+	Reuses every part of `_QRCode` (thread, fps throttling, scaling, ids_of_interest,
+	decoration, stop) except the decoder: only Data Matrix symbols are decoded, by
+	zxingcpp (the optional `datamatrix` extra, Python 3.11+). Results are stored in
+	`Camera.datamatrix[idName]` as {'data', 'corners', 'color'}, same shape as `_QRCode`.
+
+	Like `_QRCode`, it reports raw detections only. For pose, call
+	olab_utils.findTagPose() from your own postFunction with the symbol's physical side
+	length, exactly as for QR/ArUco.
+
+	Corner order: zxing-cpp reports [top-left, top-right, bottom-right, bottom-left] of
+	the SYMBOL'S OWN frame, whose bottom-left is the corner of the solid L-shaped finder
+	pattern (the other two sides carry the alternating clock pattern). So the order
+	rotates with the physical tag and is safe for orientation/yaw, as for cv2's QR corners.
+	Verified on synthetic renders at every rotation (tests/test_datamatrix.py); NOT yet
+	verified on a real camera. The corners are the outer corners of the symbol's modules
+	(the quiet zone is excluded), so the physical size to use for pose is the printed
+	symbol's side, not the whole printed label.
+	"""
+	_STORE = 'datamatrix'
+	_LABEL = 'DataMatrix'
+
+	def _setupDecoder(self, decoder):
+		import zxingcpp
+		self._zxingcpp = zxingcpp
+
+	def _decode(self, img):
+		'''Returns a list of (payload, corners_4x2) tuples.'''
+		zx = self._zxingcpp
+		detections = []
+		for barcode in zx.read_barcodes(img, formats=zx.BarcodeFormat.DataMatrix):
+			p = barcode.position
+			corners = np.array([[pt.x, pt.y] for pt in (p.top_left, p.top_right, p.bottom_right, p.bottom_left)], dtype=np.float64)
+			detections.append((barcode.text, corners))
+		return detections
 
 
 class _FaceDetect():

@@ -14,6 +14,8 @@ Main Features:
     - ROS topic publishing (compressed and raw images)
     - ArUco marker detection and tracking
     - QR code detection (skew-robust, selectable decoder)
+    - Data Matrix detection and printable-tag generation (zxing-cpp; the
+      `datamatrix` extra, Python 3.11+)
     - Barcode/QR code detection (generic pyzbar-based scanning; needs the
       `barcode` extra plus the ZBar system library)
     - Face detection
@@ -102,9 +104,10 @@ try:
 except PackageNotFoundError:
 	__version__ = "0.0.0"
 
-from .cv_features import _Aruco, _Calibrate, _Barcode, _QRCode, _FaceDetect, _Timelapse, _ROI, _Ultralytics, _RFDETR
+from .cv_features import _Aruco, _Calibrate, _Barcode, _QRCode, _DataMatrix, _FaceDetect, _Timelapse, _ROI, _Ultralytics, _RFDETR
 from .tracking import _TrackerFeature
 from .charuco import generateCharucoBoard
+from .datamatrix import generateDataMatrix
 from .streaming import (
 	StreamingHandler, StreamingServer, WebSocketStreamingServer, CameraVideoTrack,
 	WebRTCStreamingServer, _make_fps_dict, STREAM_MAX_WAIT_TIME_SEC,

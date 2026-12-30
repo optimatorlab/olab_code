@@ -15,6 +15,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   adds `decorateCharucoCalibrate()` (overlay of markers and corners).
 - `generateCharucoBoard()` renders a printable board PNG with its configuration in
   the margin; sizes describe the whole file (see `docs/usage_guide.md`).
+- Data Matrix: `Camera.addDataMatrix()` (like `addQR()`; results in
+  `camera.datamatrix[idName]`, corners in the symbol's own frame so pose from
+  `findTagPoses()` tracks orientation) and `generateDataMatrix()` (printable square
+  symbol PNG; `size` is the whole file). New optional `datamatrix` extra
+  (`zxing-cpp>=3.2.3`, Python 3.11+ only; there is no 3.10 wheel). Square symbols only;
+  tested on synthetic renders, not yet on hardware.
 
 ## [0.2.0] - 2026-12-20
 

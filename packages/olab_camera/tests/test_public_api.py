@@ -39,6 +39,11 @@ def test_camera_backends_are_camera_subclasses():
         assert issubclass(backend, olab_camera.Camera), f"{name} is not a Camera subclass"
 
 
+def test_generators_are_exported_at_root():
+    assert callable(olab_camera.generateCharucoBoard)
+    assert callable(olab_camera.generateDataMatrix)
+
+
 def test_root_level_constants_survive_the_split():
     # These were plain module-level names in the pre-split monolith (not
     # underscore-prefixed, so part of the public surface), not just

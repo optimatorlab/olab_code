@@ -49,6 +49,11 @@ realsense = ["pyrealsense2>=2.55"]
 # can't install -- so it's opt-in rather than a half-working base dependency.
 # addQR()'s default decoder='cv2' needs neither.
 barcode = ["pyzbar>=0.1.9"]
+# addDataMatrix() and generateDataMatrix(): zxing-cpp is self-contained (no system
+# library). It publishes no Python 3.10 wheel, hence the marker: on 3.10 this extra
+# installs nothing and addDataMatrix() refuses with a clear message. 3.2.3 is the
+# version these were written against; >= 3.0 is needed for create_barcode().
+datamatrix = ["zxing-cpp>=3.2.3; python_version >= '3.11'"]
 # openmv itself only requires Python >=3.8 (confirmed against the published
 # 1.0.7 wheel metadata) -- it follows the base package's own >=3.10 floor,
 # no separate/stricter version requirement.
@@ -64,7 +69,7 @@ openmv = ["openmv==1.0.7"]
 # not depend on olab_audio otherwise, so this stays an extra, guarded the
 # same way as the others (see av_webcam.py's try/except import).
 av = ["olab-audio>=0.1.0"]
-all = ["olab-camera[yolo,tracking,rfdetr,websocket,webrtc,realsense,barcode,openmv,av]"]
+all = ["olab-camera[yolo,tracking,rfdetr,websocket,webrtc,realsense,barcode,datamatrix,openmv,av]"]
 
 [project.scripts]
 olab-camera-generate-cert = "olab_camera.tls:generate_cert_main"

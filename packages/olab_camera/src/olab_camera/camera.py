@@ -17,7 +17,7 @@ import numpy as np
 
 import olab_utils				# A bunch of (somewhat) helpful functions and variables
 
-from .cv_features import _Aruco, _Calibrate, _Barcode, _QRCode, _FaceDetect, _Timelapse, _ROI, _Ultralytics, _RFDETR
+from .cv_features import _Aruco, _Calibrate, _Barcode, _QRCode, _DataMatrix, _FaceDetect, _Timelapse, _ROI, _Ultralytics, _RFDETR
 from .tracking import _TrackerFeature, _normalise_payload
 from .charuco import _charucoBoard, DEFAULT_DICTIONARY, DEFAULT_LEGACY_PATTERN
 from .streaming import (
@@ -57,6 +57,23 @@ def _pyzbarUnavailableReason():
 				"(pip install \"olab-camera[barcode]\") plus the ZBar system library: "
 				"'sudo apt install libzbar0' on Linux/Raspberry Pi, 'brew install zbar' "
 				"on macOS (Windows pyzbar wheels already include it).")
+	return None
+
+
+def _zxingUnavailableReason():
+	'''
+	Return None if zxingcpp imports, else a user-facing explanation of how to get it.
+
+	zxing-cpp is the opt-in `datamatrix` extra. It publishes no Python 3.10 wheel, so
+	the extra's requirement is restricted to Python 3.11+ and installing it on 3.10
+	does nothing.
+	'''
+	try:
+		import zxingcpp  # noqa: F401
+	except ImportError as e:
+		return (f"zxing-cpp is unavailable ({e}). Data Matrix detection needs Python 3.11+ and the "
+				"olab-camera[datamatrix] extra (pip install \"olab-camera[datamatrix]\"); "
+				"there is no zxing-cpp wheel for Python 3.10.")
 	return None
 
 
@@ -270,6 +287,7 @@ class Camera():
 		self.roi         = {}
 		self.barcode     = {}
 		self.qr          = {}
+		self.datamatrix  = {}
 		self.calibrate   = {}
 		self._calibrateLock = threading.Lock()		# addCalibrate()'s check-and-start
 		self.timelapse   = {}
@@ -617,6 +635,48 @@ class Camera():
 
 		except Exception as e:
 			self.logger.log(f'Error in addQR: {e}.', severity=olab_utils.SEVERITY_ERROR)
+
+	def addDataMatrix(self, idName=None, ids_of_interest=None,
+					  res_rows=None, res_cols=None, fps_target=5, postFunction=None, postFunctionArgs=None, color=(0,0,255), decorate=True):
+		"""Start Data Matrix detection in a separate thread (zxing-cpp decoder).
+
+		Same pattern as addQR(): results (payload data + corners) are stored in
+		self.datamatrix[idName] as {'data', 'corners', 'color'} with 'data'/'corners' parallel
+		lists, and this does NOT compute pose itself -- call olab_utils.findTagPose() from your
+		own postFunction with the printed symbol's side length (see docs/usage_guide.md).
+		Corners are ordered [top-left, top-right, bottom-right, bottom-left] in the SYMBOL'S
+		frame (bottom-left = the corner of the solid L-shaped finder), so they rotate with the
+		physical tag and are usable for orientation, not just position.
+
+		Requires the olab-camera[datamatrix] extra and Python 3.11+. Stop with
+		self.datamatrix[idName].stop(). Args are as for addQR() minus `decoder`; the stored
+		results and `ids_of_interest` filter (on payload text) behave identically.
+		Detection on real cameras is not yet hardware-verified.
+		"""
+		try:
+			if (idName is None):
+				self.logger.log('Error in addDataMatrix: idName is None', severity=olab_utils.SEVERITY_ERROR)
+				return
+
+			reason = _zxingUnavailableReason()
+			if (reason is not None):
+				self.logger.log(f'Error in addDataMatrix: {reason}', severity=olab_utils.SEVERITY_ERROR)
+				return
+
+			if (idName in self.datamatrix):
+				if (self.datamatrix[idName].isThreadActive):
+					self.logger.log(f'A DataMatrix thread for {idName} is already running.', severity=olab_utils.SEVERITY_ERROR)
+					return
+
+			res_rows  = self.defaultFromNone(res_rows,  self.res_rows,   int)
+			res_cols  = self.defaultFromNone(res_cols,  self.res_cols,   int)
+
+			self.datamatrix[idName] = _DataMatrix(self, idName, 'zxing', ids_of_interest,
+												  res_rows, res_cols, int(fps_target), postFunction, postFunctionArgs, color, decorate)
+			self.datamatrix[idName].start()
+
+		except Exception as e:
+			self.logger.log(f'Error in addDataMatrix: {e}.', severity=olab_utils.SEVERITY_ERROR)
 
 	def setPose(self, x, y, z, roll, pitch, yaw):
 		"""Set the vehicle body's pose in the world (ENU) frame.
