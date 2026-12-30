@@ -55,6 +55,30 @@ Transcribe a local audio file:
 venv/bin/olab-voice-transcribe /tmp/olab_voice_test.wav --json
 ```
 
+### STT engines
+
+| Engine | Mode | Used by | Extra |
+| --- | --- | --- | --- |
+| Faster-Whisper | Batch (whole file or clip) | `olab-voice-transcribe`, `transcribe_file()`, `CommandSession` | `stt-faster-whisper` |
+| Faster-Whisper | Streaming | `FasterWhisperStreamingTranscriber` | `stt-faster-whisper` |
+| Vosk | Streaming only | `VoskStreamingTranscriber`; combined with Faster-Whisper in `HybridStreamingTranscriber` | `stt-vosk` |
+
+File/batch transcription, including the `olab-voice-transcribe` CLI, supports
+Faster-Whisper only. There is no Vosk file transcriber; Vosk runs only in the
+streaming engines.
+
+`olab-voice-transcribe` options:
+
+| Option | Default | Notes |
+| --- | --- | --- |
+| `audio_file` | (required) | Local `.wav`, `.webm`, `.ogg`, `.opus` or `.mp3` file |
+| `--model` | `$OLAB_VOICE_FASTER_WHISPER_MODEL`, else `$OLAB_VOICE_MODEL_DIR/faster-whisper/base.en` (default root `./models/olab_voice`) | Path to a local Faster-Whisper model directory |
+| `--language` | `en` | Whisper language code; empty string (`--language ""`) auto-detects |
+| `--device` | `cpu` | Passed to Faster-Whisper: `cpu`, `cuda` or `auto` |
+| `--compute-type` | `int8` | Passed to CTranslate2; supported values depend on the device and hardware (see [quantization](https://opennmt.net/CTranslate2/quantization.html)), for example `int8`, `float16`, `float32` |
+| `--beam-size` | `5` | Beam search width |
+| `--json` | off | Print the full transcript event as JSON instead of just the text |
+
 ## Browser Mic Demo
 
 Run the local demo server:
