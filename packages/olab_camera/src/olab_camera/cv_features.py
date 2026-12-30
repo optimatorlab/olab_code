@@ -487,8 +487,6 @@ class _Calibrate():
 		objp *= self.square_size
 
 		charucoDetector = None
-		if (self.charuco is not None):
-			charucoDetector = cv2.aruco.CharucoDetector(_charucoBoard(**self.charuco))
 
 		# The result, holding failure values until a run completes.
 		out = {'success': False, 'mtx': [], 'dist': [], 'total_error': -1, 'mean_error': -1,
@@ -503,6 +501,9 @@ class _Calibrate():
 			resOption = img_x_y
 
 		try:
+			if (self.charuco is not None):
+				charucoDetector = cv2.aruco.CharucoDetector(_charucoBoard(**self.charuco))
+
 			# The sensor mode the images are collected in.
 			sensorInfo = self.camObject.getSensorInfo()
 

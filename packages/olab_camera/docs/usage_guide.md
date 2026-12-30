@@ -815,7 +815,9 @@ camera.addCalibrate(board='charuco', squares=(7, 9), square_length=0.025,
 - `squares` is (columns, rows) of squares; `square_length` and
   `marker_length` are the *printed* sizes in metres (marker smaller than
   square); `dictionary` is a `cv2.aruco` name (default `DICT_5X5_100`).
-  `pattern_size`/`square_size` are for checkerboards only. Bad arguments
+  `pattern_size`/`square_size` are for checkerboards only, and the ChArUco
+  arguments (including a non-default `dictionary` or `legacy_pattern`) are
+  refused with `board='checkerboard'`. Bad arguments
   make `addCalibrate()` return `False` and log the reason.
 - `legacy_pattern` must match how the board was printed. OpenCV 4.6.0 changed
   the pattern of boards with an even number of rows; pass `True` for a board

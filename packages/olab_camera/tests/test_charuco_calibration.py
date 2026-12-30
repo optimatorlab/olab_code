@@ -173,8 +173,21 @@ def test_invalid_board_arguments_are_refused():
         args.update(override)
         assert cam.addCalibrate(**args) is False, override
     assert cam.addCalibrate(board='checkerboard', squares=(6, 8)) is False
+    assert cam.addCalibrate(board='checkerboard', dictionary='DICT_4X4_50') is False
+    assert cam.addCalibrate(board='checkerboard', legacy_pattern=True) is False
     assert cam.addCalibrate(board='aruco') is False
     assert 'default' not in cam.calibrate
+    # NumPy scalars are real numbers too.
+    _charucoBoard((6, 8), np.float32(0.03), np.float64(0.022))
+    with pytest.raises(ValueError):
+        _charucoBoard((6, 8), np.float32(0.03), np.float32('nan'))
+
+
+def test_checkerboard_with_default_charuco_arguments_is_accepted():
+    cam = _FrameFeedCamera([np.full((H, W, 3), 150, np.uint8)])
+    assert cam.addCalibrate(board='checkerboard', dictionary='DICT_5X5_100', legacy_pattern=False,
+                            timeoutSec=0.2, secBetweenImages=0.01) is True
+    assert cam.stopCalibrate() in (True, False)
 
 
 @pytest.mark.parametrize('dpi', [300, 203])

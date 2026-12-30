@@ -19,7 +19,7 @@ import olab_utils				# A bunch of (somewhat) helpful functions and variables
 
 from .cv_features import _Aruco, _Calibrate, _Barcode, _QRCode, _FaceDetect, _Timelapse, _ROI, _Ultralytics, _RFDETR
 from .tracking import _TrackerFeature, _normalise_payload
-from .charuco import _charucoBoard
+from .charuco import _charucoBoard, DEFAULT_DICTIONARY, DEFAULT_LEGACY_PATTERN
 from .streaming import (
 	StreamingHandler, StreamingServer, WebSocketStreamingServer, WebRTCStreamingServer,
 	_make_fps_dict, STREAM_MAX_WAIT_TIME_SEC, _HAS_WEBSOCKETS, _HAS_WEBRTC,
@@ -705,7 +705,7 @@ class Camera():
 
 
 	def addCalibrate(self, res_rows=None, res_cols=None, secBetweenImages=3, numImages=25, timeoutSec=20, pattern_size=(6,8), square_size=0.0254, postFunction=None, progressFunction=None,
-					 board='checkerboard', squares=None, square_length=None, marker_length=None, dictionary='DICT_5X5_100', legacy_pattern=False):
+					 board='checkerboard', squares=None, square_length=None, marker_length=None, dictionary=DEFAULT_DICTIONARY, legacy_pattern=DEFAULT_LEGACY_PATTERN):
 		"""Start camera calibration process using a checkerboard or ChArUco board.
 
 		Creates and starts a _Calibrate instance that captures multiple images of a
@@ -776,6 +776,8 @@ class Camera():
 			elif (board == 'checkerboard'):
 				if ((squares is not None) or (square_length is not None) or (marker_length is not None)):
 					raise ValueError("squares, square_length and marker_length are for board='charuco'; a checkerboard uses pattern_size and square_size")
+				if ((dictionary != DEFAULT_DICTIONARY) or (legacy_pattern != DEFAULT_LEGACY_PATTERN)):
+					raise ValueError("dictionary and legacy_pattern are for board='charuco'")
 			else:
 				raise ValueError(f"board must be 'checkerboard' or 'charuco', got {board!r}")
 

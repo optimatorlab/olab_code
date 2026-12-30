@@ -5,11 +5,14 @@ and by `generateCharucoBoard()`; see the Calibration section of docs/usage_guide
 """
 
 import math
+import numbers
 import os
 
 import cv2
 import numpy as np
 
+DEFAULT_DICTIONARY = 'DICT_5X5_100'
+DEFAULT_LEGACY_PATTERN = False
 _INCH_M = 0.0254
 _TEXT_BAND_M = 0.012			# strip directly under the board holding the config text; the bottom margin lies below it
 _SAVE_EXTENSIONS = ('.png', '.tif', '.tiff', '.bmp')		# lossless only
@@ -33,7 +36,7 @@ def _charucoBoard(squares, square_length, marker_length, dictionary='DICT_5X5_10
 	if (cols < 2) or (rows < 2) or ((cols, rows) != tuple(squares)):
 		raise ValueError(f'squares must be (cols, rows) integers of at least 2, got {squares!r}')
 	for (name, val) in (('square_length', square_length), ('marker_length', marker_length)):
-		if (not isinstance(val, (int, float))) or isinstance(val, bool) or (not math.isfinite(val)) or (val <= 0):
+		if (not isinstance(val, numbers.Real)) or isinstance(val, (bool, np.bool_)) or (not math.isfinite(val)) or (val <= 0):
 			raise ValueError(f'{name} must be a positive number of metres, got {val!r}')
 	if (marker_length >= square_length):
 		raise ValueError(f'marker_length ({marker_length}) must be smaller than square_length ({square_length})')
