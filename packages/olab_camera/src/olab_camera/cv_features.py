@@ -1238,7 +1238,7 @@ class _DataMatrix(_QRCode):
 	the SYMBOL'S OWN frame, whose bottom-left is the corner of the solid L-shaped finder
 	pattern (the other two sides carry the alternating clock pattern). So the order
 	rotates with the physical tag and is safe for orientation/yaw, as for cv2's QR corners.
-	Verified on synthetic renders at every rotation (tests/test_datamatrix.py); NOT yet
+	Verified on synthetic renders at six in-plane rotations (0, 37, 90, 180, 225, 270 degrees; tests/test_datamatrix.py); NOT yet
 	verified on a real camera. The corners are the outer corners of the symbol's modules
 	(the quiet zone is excluded), so the physical size to use for pose is the printed
 	symbol's side, not the whole printed label.

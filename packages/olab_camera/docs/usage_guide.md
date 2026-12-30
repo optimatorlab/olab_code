@@ -1174,7 +1174,8 @@ Python 3.10, so this needs **Python 3.11+**; on 3.10 the extra installs nothing 
 def dm_post(argsDict):
     d = camera.datamatrix[argsDict['idName']].deque[0]    # {'data', 'corners', 'color'}
     res = f'{camera.res_cols}x{camera.res_rows}'
-    poses = olab_utils.findTagPoses(d['corners'], d['data'], 0.05,      # printed symbol side, metres
+    SYMBOL_SIDE = 0.0409    # metres: the MEASURED side of the printed black symbol, NOT generateDataMatrix's `size`
+    poses = olab_utils.findTagPoses(d['corners'], d['data'], SYMBOL_SIDE,
                                     camera.intrinsics[res]['matrix'], camera.intrinsics[res]['dist'])
     for pose in poses:
         print(pose['id'], pose['tvec'].ravel(), pose['rvec'].ravel())
@@ -1187,7 +1188,15 @@ camera.datamatrix['bins'].stop()
   frame*; bottom-left is the L finder's corner, and the order turns with the tag. That
   is what makes yaw track the physical tag (tests check this at several rotations).
 - Pose needs the side of the printed **black symbol** (outer edge of its modules), not
-  the label or the quiet zone. Measure it with a ruler after printing.
+  the label or the quiet zone. Measure it with a ruler after printing; 0.0409 above is
+  only the example tag's value (see the symbol-side formula under "Make a tag to print").
+  Passing the file's `size` instead would be wrong by about 20%.
+- A mirrored or reflected Data Matrix still decodes, but zxing-cpp then reports its corners
+  in reversed order, which gives a wrong pose. olab_camera never flips frames, so this only
+  matters if you mirror frames yourself or view the tag in a mirror or reflection.
+- Use printable-ASCII payloads (as for inventory IDs). zxing-cpp's default text mode shows
+  control characters as placeholders (e.g. `\x00` comes back as `<NUL>`), so such payloads do
+  not round-trip and `ids_of_interest` will not match them.
 - Calibrate the camera first (same as QR/ArUco).
 
 **Make a tag to print:** `olab_camera.generateDataMatrix(payload, size, dpi=300,
