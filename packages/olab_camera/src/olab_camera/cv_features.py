@@ -19,9 +19,12 @@ import numpy as np
 import olab_utils				# A bunch of (somewhat) helpful functions and variables
 
 from .streaming import _make_fps_dict
+from .charuco import _charucoBoard
 
 
-# ---- Calibration helpers (reusable by other targets, e.g. ChArUco, #92) ----
+# ---- Calibration helpers (shared by the checkerboard and ChArUco paths) ----
+_CHARUCO_MIN_CORNERS = 6		# a ChArUco frame is accepted only with at least this many corners
+
 # Outlier views: RMS error over BOTH 2x the median and 1 px; dropped only if 3+ views remain.
 _CALIB_OUTLIER_MEDIAN_FACTOR = 2.0
 _CALIB_OUTLIER_MIN_PX        = 1.0
@@ -368,7 +371,7 @@ class _Calibrate():
 		start(): Initiates calibration thread and begins collecting checkerboard images.
 		stop(): Terminates calibration thread and cleans up resources.
 	"""
-	def __init__(self, camObject, idName, res_rows, res_cols, secBetweenImages, numImages, timeoutSec, pattern_size, square_size, postFunction, progressFunction=None):
+	def __init__(self, camObject, idName, res_rows, res_cols, secBetweenImages, numImages, timeoutSec, pattern_size, square_size, postFunction, progressFunction=None, charuco=None):
 		"""Initialize camera calibration feature.
 
 		Args:
@@ -384,6 +387,10 @@ class _Calibrate():
 			postFunction (callable): Callback executed after calibration with results.
 			progressFunction (callable, optional): Callback executed on the calibration
 				thread at start and after each capture attempt.
+			charuco (dict, optional): ChArUco board definition -- keys `squares`,
+				`square_length`, `marker_length`, `dictionary`, `legacy_pattern` (see
+				charuco._charucoBoard). None means a checkerboard (`pattern_size`,
+				`square_size`). A ChArUco frame counts as accepted with 6+ corners.
 		"""
 		try:
 			self.camObject = camObject  # This is the parent!
@@ -405,6 +412,7 @@ class _Calibrate():
 			self.timeoutSec   = timeoutSec
 			self.pattern_size = pattern_size
 			self.square_size  = square_size
+			self.charuco      = charuco
 
 			if (postFunction is None):
 				self.postFunction = olab_utils._passFunction
@@ -431,6 +439,12 @@ class _Calibrate():
 			self.camObject.logger.log(f'Error in calibrate init: {e}.', severity=olab_utils.SEVERITY_ERROR)
 
 	def _decorate(self, img, **kwargs):
+		d = self.deque[0]
+		if ('charuco_ids' in d):
+			olab_utils.decorateCharucoCalibrate(img, d['marker_corners'], d['marker_ids'],
+												d['charuco_corners'], d['charuco_ids'],
+												d['count'], d['img_x_y'], d['orig_x_y'], addText=True)
+			return
 		olab_utils.decorateCalibrate(img,
 									 self.deque[0]['checkerboard'],
 									 self.deque[0]['corners'],
@@ -471,6 +485,10 @@ class _Calibrate():
 		objp[0,:,:2] = np.mgrid[0:CHECKERBOARD[0], 0:CHECKERBOARD[1]].T.reshape(-1, 2)
 		objp *= self.square_size
 
+		charucoDetector = None
+		if (self.charuco is not None):
+			charucoDetector = cv2.aruco.CharucoDetector(_charucoBoard(**self.charuco))
+
 		# The result, holding failure values until a run completes.
 		out = {'success': False, 'mtx': [], 'dist': [], 'total_error': -1, 'mean_error': -1,
 			   'rms': None, 'images_used': 0, 'coverage': None, 'reason': 'error'}
@@ -502,28 +520,41 @@ class _Calibrate():
 
 				gray = self.camObject.getFrameCopy(colorOption='gray', resOption=resOption)
 
-				# Find the chess board corners
-				# If desired number of corners are found in the image then ret = true
-				ret, corners = cv2.findChessboardCorners(gray, CHECKERBOARD, cv2.CALIB_CB_ADAPTIVE_THRESH + cv2.CALIB_CB_FAST_CHECK + cv2.CALIB_CB_NORMALIZE_IMAGE)
-
-				"""
-				If desired number of corners are detected,
-				refine the pixel coordinates and display
-				them on the images of checker board
-				"""
-				if ret == True:
-					objpoints.append(objp)
-					# refining pixel coordinates for given 2d points.
-					corners2 = cv2.cornerSubPix(gray, corners, (11,11),(-1,-1), criteria)
-
-					imgpoints.append(corners2)
-
-					# Add detection info to deque:
-					self.deque.append({'checkerboard': CHECKERBOARD, 'corners': corners2, 'count': len(imgpoints), 'img_x_y': img_x_y, 'orig_x_y': orig_x_y})
-
-					timeLastAccepted = time.monotonic()
+				if (charucoDetector is not None):
+					# Partial views are fine: each corner is identified by its markers.
+					(chCorners, chIds, mkCorners, mkIds) = charucoDetector.detectBoard(gray)
+					ret = (chIds is not None) and (len(chIds) >= _CHARUCO_MIN_CORNERS)
+					if ret:
+						(objPts, imgPts) = charucoDetector.getBoard().matchImagePoints(chCorners, chIds)
+						objpoints.append(objPts)
+						imgpoints.append(imgPts)
+						timeLastAccepted = time.monotonic()
+					self.deque.append({'charuco_corners': chCorners, 'charuco_ids': chIds,
+									   'marker_corners': mkCorners, 'marker_ids': mkIds,
+									   'count': len(imgpoints), 'img_x_y': img_x_y, 'orig_x_y': orig_x_y})
 				else:
-					self.deque.append({'checkerboard': None, 'corners': None, 'count': len(imgpoints), 'img_x_y': img_x_y, 'orig_x_y': orig_x_y})
+					# Find the chess board corners
+					# If desired number of corners are found in the image then ret = true
+					ret, corners = cv2.findChessboardCorners(gray, CHECKERBOARD, cv2.CALIB_CB_ADAPTIVE_THRESH + cv2.CALIB_CB_FAST_CHECK + cv2.CALIB_CB_NORMALIZE_IMAGE)
+
+					"""
+					If desired number of corners are detected,
+					refine the pixel coordinates and display
+					them on the images of checker board
+					"""
+					if ret == True:
+						objpoints.append(objp)
+						# refining pixel coordinates for given 2d points.
+						corners2 = cv2.cornerSubPix(gray, corners, (11,11),(-1,-1), criteria)
+
+						imgpoints.append(corners2)
+
+						# Add detection info to deque:
+						self.deque.append({'checkerboard': CHECKERBOARD, 'corners': corners2, 'count': len(imgpoints), 'img_x_y': img_x_y, 'orig_x_y': orig_x_y})
+
+						timeLastAccepted = time.monotonic()
+					else:
+						self.deque.append({'checkerboard': None, 'corners': None, 'count': len(imgpoints), 'img_x_y': img_x_y, 'orig_x_y': orig_x_y})
 
 				self._reportProgress(len(imgpoints), bool(ret), timeLastAccepted)
 

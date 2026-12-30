@@ -798,6 +798,52 @@ with reason `'stopped'` and partial images discarded; it returns `True` if the
 stop was accepted (the run then never ends `'completed'` or `'timeout'`),
 `False` if none was running or the run had already settled how it ends.
 
+#### ChArUco board
+
+`board='charuco'` calibrates from a ChArUco board (a checkerboard with ArUco
+markers in the white squares) instead of a checkerboard. Every corner is
+identified by its markers, so a board that is only partly in view still
+counts, which helps cover the image edges where lens distortion is largest.
+The callbacks, result and outlier/coverage rules are the same.
+
+```python
+camera.addCalibrate(board='charuco', squares=(7, 9), square_length=0.025,
+                    marker_length=0.018, dictionary='DICT_5X5_100',
+                    legacy_pattern=False, numImages=25, postFunction=cb)
+```
+
+- `squares` is (columns, rows) of squares; `square_length` and
+  `marker_length` are the *printed* sizes in metres (marker smaller than
+  square); `dictionary` is a `cv2.aruco` name (default `DICT_5X5_100`).
+  `pattern_size`/`square_size` are for checkerboards only. Bad arguments
+  make `addCalibrate()` return `False` and log the reason.
+- `legacy_pattern` must match how the board was printed. OpenCV 4.6.0 changed
+  the pattern of boards with an even number of rows; pass `True` for a board
+  made by OpenCV before 4.6.0 (or by a tool that copied it). It defaults to
+  `False` (current OpenCV, and what `generateCharucoBoard()` makes). With the
+  wrong value the board is not detected or the corners are mislabelled.
+- A frame is accepted with at least 6 ChArUco corners; `numImages` counts
+  accepted frames, as for checkerboards.
+- The overlay shows detected markers and corners.
+
+**Make a board to print:** `olab_camera.generateCharucoBoard(squares,
+square_length, marker_length, dictionary, legacy_pattern, dpi=300, margin=0.01,
+outputFile='board.png')` returns `(img, dpi_effective)` and saves a lossless
+file with the configuration written below the board
+(see `examples/generate_charuco_board.py`).
+
+- The sizes describe the whole file as a print tool scales it: a square is
+  exactly `square_length` at the file's DPI, and the file is
+  `cols*square_length + 2*margin` wide. `dpi` does not change the stated sizes;
+  squares are a whole number of pixels, so the file's DPI metadata is
+  `dpi_effective` (within a fraction of a percent of `dpi`).
+- **Print at actual size / 100%**, with "fit to page" off, then measure a
+  printed square with a ruler. If it is off, pass the measured
+  `square_length` (and `marker_length` scaled by the same factor) to
+  `addCalibrate()`. Mount the board flat; PDF output is not provided.
+- Not yet verified with a real camera or a printed board. The calibration
+  notebook (#10) still shows only the checkerboard.
+
 ---
 
 ### Aruco Tags

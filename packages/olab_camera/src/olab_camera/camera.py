@@ -19,6 +19,7 @@ import olab_utils				# A bunch of (somewhat) helpful functions and variables
 
 from .cv_features import _Aruco, _Calibrate, _Barcode, _QRCode, _FaceDetect, _Timelapse, _ROI, _Ultralytics, _RFDETR
 from .tracking import _TrackerFeature, _normalise_payload
+from .charuco import _charucoBoard
 from .streaming import (
 	StreamingHandler, StreamingServer, WebSocketStreamingServer, WebRTCStreamingServer,
 	_make_fps_dict, STREAM_MAX_WAIT_TIME_SEC, _HAS_WEBSOCKETS, _HAS_WEBRTC,
@@ -703,11 +704,12 @@ class Camera():
 			self.logger.log(f'Error in addBarcode: {e}.', severity=olab_utils.SEVERITY_ERROR)
 
 
-	def addCalibrate(self, res_rows=None, res_cols=None, secBetweenImages=3, numImages=25, timeoutSec=20, pattern_size=(6,8), square_size=0.0254, postFunction=None, progressFunction=None):
-		"""Start camera calibration process using a checkerboard pattern.
+	def addCalibrate(self, res_rows=None, res_cols=None, secBetweenImages=3, numImages=25, timeoutSec=20, pattern_size=(6,8), square_size=0.0254, postFunction=None, progressFunction=None,
+					 board='checkerboard', squares=None, square_length=None, marker_length=None, dictionary='DICT_5X5_100', legacy_pattern=False):
+		"""Start camera calibration process using a checkerboard or ChArUco board.
 
 		Creates and starts a _Calibrate instance that captures multiple images of a
-		checkerboard pattern to compute camera intrinsics (matrix and distortion coefficients).
+		calibration board to compute camera intrinsics (matrix and distortion coefficients).
 
 		Args:
 			res_rows (int, optional): Calibration resolution height. Defaults to camera's res_rows.
@@ -731,15 +733,29 @@ class Camera():
 				so far), `num_images`, `board_found` (this attempt), `seconds_until_timeout`
 				and `state` ('running') -- only those the callback accepts. It runs on
 				the calibration thread, so it must return quickly; exceptions are logged.
+			board (str): 'checkerboard' (default; uses `pattern_size`, `square_size`) or
+				'charuco'. The result has the same shape for both; for 'charuco',
+				`numImages` still counts accepted frames (6+ ChArUco corners each).
+			squares (tuple): ChArUco only, required: (columns, rows) of chessboard squares.
+			square_length (float): ChArUco only, required: printed square side in meters.
+			marker_length (float): ChArUco only, required: printed marker side in meters;
+				must be smaller than `square_length`.
+			dictionary (str): ChArUco only: cv2.aruco dictionary name. Default 'DICT_5X5_100'.
+			legacy_pattern (bool): ChArUco only: must match how the board was printed
+				(True for boards from OpenCV before 4.6.0; only matters with an even
+				number of rows). Default False. `generateCharucoBoard()` makes boards
+				that match the same arguments.
 
 		Returns:
 			bool: True if the calibration started, False if it was refused (one is
-			already running) or failed to start.
+			already running, or the board arguments are invalid -- the log says why)
+			or failed to start.
 
 		Notes:
 			- Only one calibration instance ('default') can run at a time.
 			- stopCalibrate() ends a run early (reason 'stopped').
-			- Checkerboard must be held steady and fully visible in each captured frame.
+			- A checkerboard must be held steady and fully visible in each captured frame;
+			  a ChArUco board may be partly visible (corners near the image edges help most).
 			- The result is not applied to the camera; call setIntrinsics() to use it.
 		"""
 		# Start an openCV camera calibration thread
@@ -750,6 +766,19 @@ class Camera():
 			res_rows  = self.defaultFromNone(res_rows,  self.res_rows,   int)
 			res_cols  = self.defaultFromNone(res_cols,  self.res_cols,   int)
 
+			charuco = None
+			if (board == 'charuco'):
+				charuco = {'squares': squares, 'square_length': square_length, 'marker_length': marker_length,
+						   'dictionary': dictionary, 'legacy_pattern': legacy_pattern}
+				if ((squares is None) or (square_length is None) or (marker_length is None)):
+					raise ValueError("board='charuco' needs squares, square_length and marker_length")
+				_charucoBoard(**charuco)		# validate before starting anything
+			elif (board == 'checkerboard'):
+				if ((squares is not None) or (square_length is not None) or (marker_length is not None)):
+					raise ValueError("squares, square_length and marker_length are for board='charuco'; a checkerboard uses pattern_size and square_size")
+			else:
+				raise ValueError(f"board must be 'checkerboard' or 'charuco', got {board!r}")
+
 			# Locked so concurrent callers can't both pass the check and both start a thread.
 			with self._calibrateLock:
 				if (idName in self.calibrate):
@@ -757,7 +786,7 @@ class Camera():
 						self.logger.log(f'A calibrate thread for {idName} is already running.', severity=olab_utils.SEVERITY_ERROR)
 						return False
 
-				self.calibrate[idName] = _Calibrate(self, idName, res_rows, res_cols, secBetweenImages, numImages, timeoutSec, pattern_size, square_size, postFunction, progressFunction)
+				self.calibrate[idName] = _Calibrate(self, idName, res_rows, res_cols, secBetweenImages, numImages, timeoutSec, pattern_size, square_size, postFunction, progressFunction, charuco)
 				return self.calibrate[idName].start()
 
 		except Exception as e:

@@ -3,6 +3,13 @@
 All notable changes to `olab-utils` are documented here. Format loosely
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- `decorateCharucoCalibrate()`: draws detected ArUco markers and ChArUco corners
+  for `olab-camera`'s ChArUco calibration overlay.
+
 ## [0.2.0] - 2026-10-07
 
 Replaced the `opencv-contrib-python` dependency with plain `opencv-python`

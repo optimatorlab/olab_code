@@ -829,6 +829,32 @@ def decorateCalibrate(img, checkerboard, corners, count, img_x_y, orig_x_y, addT
 	except Exception as e:
 		print(f'Error in decorateCalibrate: {e}')
 
+def decorateCharucoCalibrate(img, markerCorners, markerIds, charucoCorners, charucoIds, count, img_x_y, orig_x_y, addText=True):
+	'''
+	Like decorateCalibrate(), for a ChArUco board: draws the detected ArUco markers and
+	ChArUco corners (outputs of cv2.aruco.CharucoDetector.detectBoard(), found at
+	img_x_y resolution; img is at orig_x_y). Pass None for nothing detected.
+	'''
+	try:
+		xscale = orig_x_y[0] / img_x_y[0]
+		yscale = orig_x_y[1] / img_x_y[1]
+
+		if ((markerIds is not None) and (len(markerIds) > 0)):
+			mcs = tuple(np.asarray(c, dtype=np.float32) * np.array([xscale, yscale], dtype=np.float32) for c in markerCorners)
+			cv2.aruco.drawDetectedMarkers(img, mcs, markerIds)
+		if ((charucoIds is not None) and (len(charucoIds) > 0)):
+			ccs = np.asarray(charucoCorners, dtype=np.float32).reshape(-1, 1, 2) * np.array([xscale, yscale], dtype=np.float32)
+			cv2.aruco.drawDetectedCornersCharuco(img, ccs, np.asarray(charucoIds, dtype=np.int32).reshape(-1, 1), (0, 255, 0))
+
+		if (addText):
+			cv2.putText(img, str(count),
+				(15, 65),
+				cv2.FONT_HERSHEY_SIMPLEX,
+				0.5, (200, 20, 10), 1, cv2.LINE_AA)
+
+	except Exception as e:
+		print(f'Error in decorateCharucoCalibrate: {e}')
+
 def decorateFaceDetect(img, confidence, corners, color=(0, 255, 255), addText=True,
 						landmarks=None, drawLandmarks=True):
 	'''

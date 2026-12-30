@@ -3,6 +3,19 @@
 All notable changes to `olab-camera` are documented here. Format loosely
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- ChArUco calibration: `addCalibrate(board='charuco', squares=, square_length=,
+  marker_length=, dictionary='DICT_5X5_100', legacy_pattern=False)`. Same
+  callbacks and result as the checkerboard, which stays the default; partial
+  board views count (6+ corners per accepted frame). Invalid board arguments
+  make `addCalibrate()` return `False`. Needs the `olab-utils` release that
+  adds `decorateCharucoCalibrate()` (overlay of markers and corners).
+- `generateCharucoBoard()` renders a printable board PNG with its configuration in
+  the margin; sizes describe the whole file (see `docs/usage_guide.md`).
+
 ## [0.2.0] - 2026-12-20
 
 Details in `docs/usage_guide.md`.
