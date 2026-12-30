@@ -92,6 +92,11 @@ jobs:
       - name: Install olab_camera's barcode extra (pyzbar)
         if: matrix.package == 'olab_camera'
         run: pip install "./packages/olab_camera[barcode]"
+      # zxing-cpp has no Python 3.10 wheel: the extra's python_version >= "3.11"
+      # marker makes this a no-op on 3.10, where the Data Matrix tests skip.
+      - name: Install olab_camera's datamatrix extra (zxing-cpp)
+        if: matrix.package == 'olab_camera'
+        run: pip install "./packages/olab_camera[datamatrix]"
       # Only base-dependency tests run here, deliberately — hardware/model
       # *extras* (ROS, STT/TTS models, etc.) are opt-in per CONTRIBUTING.md's
       # Testing section and must not be installed on every PR. Packages
